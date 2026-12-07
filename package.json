@@ -1,0 +1,13 @@
+{
+  "name": "broadcast-system",
+  "version": "1.0.0",
+  "description": "Smart Campus Digital Signage and Broadcast Management System",
+  "private": true,
+  "scripts": {
+    "setup": "node scripts/setup.js",
+    "start": "node scripts/start-all.js",
+    "dev": "node scripts/start-all.js",
+    "backend": "node backend/server.js",
+    "frontend": "npm --prefix frontend run dev -- --host"
+  }
+}

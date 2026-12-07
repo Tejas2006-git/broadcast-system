@@ -1,0 +1,575 @@
+const path = require('path');
+require('dotenv').config({ path: path.join(__dirname, '.env') });
+const express = require('express');
+const http = require('http');
+const { Server } = require('socket.io');
+const cors = require('cors');
+const fs = require('fs');
+const bcrypt = require('bcrypt');
+const db = require('./db');
+
+// Ensure uploads folder exists
+const uploadsDir = path.join(__dirname, 'uploads');
+if (!fs.existsSync(uploadsDir)) {
+  fs.mkdirSync(uploadsDir, { recursive: true });
+}
+
+// Routes
+const authRoutes = require('./routes/auth');
+const displayRoutes = require('./routes/displays');
+const mediaRoutes = require('./routes/media');
+const broadcastRoutes = require('./routes/broadcasts');
+
+const app = express();
+app.set('trust proxy', 1);
+const server = http.createServer(app);
+
+// Build allowed CORS origins from FRONTEND_URL (comma-separated) + local dev origins
+const configuredOrigins = (process.env.FRONTEND_URL || '')
+  .split(',')
+  .map((o) => o.trim().replace(/\/+$/, ''))
+  .filter(Boolean);
+
+function isOriginAllowed(origin) {
+  if (!origin) return true; // Non-browser clients / health checks
+  const normalized = origin.replace(/\/+$/, '');
+  if (configuredOrigins.includes(normalized)) return true;
+  if (process.env.ALLOW_VERCEL_PREVIEWS === 'true' && /^https:\/\/[a-z0-9-]+\.vercel\.app$/i.test(normalized)) {
+    return true;
+  }
+  if (process.env.NODE_ENV !== 'production') {
+    return /^https?:\/\/(localhost|127\.0\.0\.1|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+)(:\d+)?$/i.test(normalized);
+  }
+  return false;
+}
+
+const corsOptions = {
+  origin: (origin, callback) => {
+    if (isOriginAllowed(origin)) {
+      return callback(null, true);
+    }
+    return callback(new Error(`CORS policy blocked origin: ${origin}`));
+  },
+  methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'],
+  credentials: true
+};
+
+const io = new Server(server, {
+  cors: corsOptions,
+  transports: ['websocket', 'polling']
+});
+
+// Middleware
+app.use(cors(corsOptions));
+app.use(express.json());
+app.use(express.urlencoded({ extended: true }));
+
+// Serve uploaded files
+app.use('/uploads', express.static(uploadsDir));
+
+// Make io accessible to routes
+app.set('io', io);
+
+// Root endpoint
+app.get('/', (req, res) => {
+  res.json({
+    success: true,
+    service: 'broadcast-system-backend',
+    message: 'Smart Campus Digital Signage & Broadcast Management API',
+    endpoints: {
+      health: '/api/health',
+      auth: '/api/auth',
+      displays: '/api/displays',
+      media: '/api/media',
+      broadcasts: '/api/broadcasts'
+    }
+  });
+});
+
+// API Routes
+app.use('/api/auth', authRoutes);
+app.use('/api/displays', displayRoutes);
+app.use('/api/media', mediaRoutes);
+app.use('/api/broadcasts', broadcastRoutes);
+
+// Health check (reports both backend and real MySQL connection status)
+app.get('/api/health', async (req, res) => {
+  const dbStatus = await db.testConnection();
+  const storageMode = (
+    process.env.CLOUDINARY_CLOUD_NAME &&
+    process.env.CLOUDINARY_API_KEY &&
+    process.env.CLOUDINARY_API_SECRET
+  ) ? 'cloudinary' : 'local';
+
+  if (dbStatus.connected) {
+    return res.json({
+      success: true,
+      status: 'ok',
+      service: 'broadcast-system-backend',
+      environment: process.env.NODE_ENV || 'development',
+      backend: 'running',
+      database: 'connected',
+      storage: storageMode,
+      dbHost: dbStatus.host,
+      dbPort: dbStatus.port,
+      dbName: dbStatus.database,
+      message: 'Broadcast System API and MySQL database are healthy',
+      timestamp: new Date()
+    });
+  }
+  return res.status(503).json({
+    success: false,
+    status: 'degraded',
+    service: 'broadcast-system-backend',
+    environment: process.env.NODE_ENV || 'development',
+    backend: 'running',
+    database: 'disconnected',
+    storage: storageMode,
+    dbHost: dbStatus.host,
+    dbPort: dbStatus.port,
+    dbName: dbStatus.database,
+    message: `Backend is running, but MySQL connection failed: ${dbStatus.error}`,
+    error: process.env.NODE_ENV === 'production' ? 'Database unavailable' : dbStatus.error,
+    timestamp: new Date()
+  });
+});
+
+// =====================================================
+// Socket.IO Real-Time Communication
+// =====================================================
+
+// Store connected displays and admin clients
+const connectedDisplays = new Map(); // displayId -> socket
+const adminSockets = new Set();
+
+io.on('connection', (socket) => {
+  console.log(`🔌 Client connected: ${socket.id}`);
+
+  // Admin dashboard joins admin room
+  socket.on('join-admin', () => {
+    adminSockets.add(socket.id);
+    socket.join('admin-room');
+    console.log(`👨‍💼 Admin joined: ${socket.id}`);
+
+    // Send current online display list to admin
+    const onlineDisplays = [...connectedDisplays.keys()];
+    socket.emit('displays-status', { onlineDisplays });
+  });
+
+  socket.on('stats-update-needed', () => {
+    emitStatsUpdate();
+  });
+
+  // Display player registers itself
+  socket.on('register-display', async (data) => {
+    const { displayId } = data;
+    if (!displayId) return;
+
+    // Store the socket mapping
+    connectedDisplays.set(displayId, socket.id);
+    socket.join(`display-${displayId}`);
+    socket.displayId = displayId;
+
+    console.log(`📺 Display registered: ${displayId} (socket: ${socket.id})`);
+
+    // Update display status to online in database
+    try {
+      await db.execute(
+        "UPDATE displays SET status = 'online', last_active = NOW() WHERE display_id = ?",
+        [displayId]
+      );
+
+      // Get current content for this display
+      const [rows] = await db.execute(`
+        SELECT d.*, m.original_name as content_name, m.file_type, m.file_path, m.mime_type
+        FROM displays d
+        LEFT JOIN media m ON d.current_content_id = m.id
+        WHERE d.display_id = ?
+      `, [displayId]);
+
+      if (rows.length > 0) {
+        const display = rows[0];
+        // Send current content to the display
+        if (display.current_content_id) {
+          socket.emit('content-update', {
+            displayId,
+            mediaId: display.current_content_id,
+            mediaName: display.content_name,
+            fileType: display.file_type,
+            filePath: display.file_path,
+            mimeType: display.mime_type
+          });
+        } else {
+          socket.emit('content-update', { displayId, mediaId: null });
+        }
+      }
+
+      // Notify admin of status change
+      io.to('admin-room').emit('display-status-change', {
+        displayId,
+        status: 'online'
+      });
+
+      // Update stats for admin
+      emitStatsUpdate();
+    } catch (err) {
+      console.error('Error registering display:', err);
+    }
+  });
+
+  // Handle display heartbeat
+  socket.on('display-heartbeat', async (data) => {
+    const { displayId } = data;
+    if (displayId) {
+      try {
+        await db.execute(
+          "UPDATE displays SET last_active = NOW() WHERE display_id = ?",
+          [displayId]
+        );
+      } catch (err) {}
+    }
+  });
+
+  // Admin requests broadcast to displays
+  socket.on('start-broadcast', async (data) => {
+    const { broadcastId, displayIds, mediaInfo, broadcastType, assignments } = data;
+
+    console.log(`📡 Broadcasting to displays:`, displayIds);
+
+    if (broadcastType === 'group') {
+      // Send same content to all selected displays
+      displayIds.forEach(displayId => {
+        io.to(`display-${displayId}`).emit('content-update', {
+          displayId,
+          broadcastId,
+          mediaId: mediaInfo.id,
+          mediaName: mediaInfo.original_name,
+          fileType: mediaInfo.file_type,
+          filePath: mediaInfo.file_path,
+          mimeType: mediaInfo.mime_type,
+          broadcastType: 'group'
+        });
+      });
+    } else if (broadcastType === 'individual') {
+      // Send different content to each display
+      assignments.forEach(({ displayId, mediaInfo: media }) => {
+        io.to(`display-${displayId}`).emit('content-update', {
+          displayId,
+          broadcastId,
+          mediaId: media.id,
+          mediaName: media.original_name,
+          fileType: media.file_type,
+          filePath: media.file_path,
+          mimeType: media.mime_type,
+          broadcastType: 'individual'
+        });
+      });
+    }
+
+    // Confirm to admin
+    socket.emit('broadcast-confirmed', {
+      broadcastId,
+      displayCount: displayIds ? displayIds.length : (assignments ? assignments.length : 0),
+      timestamp: new Date()
+    });
+  });
+
+  // Stop broadcast on specific displays
+  socket.on('stop-broadcast', (data) => {
+    const { displayIds } = data;
+    displayIds.forEach(displayId => {
+      io.to(`display-${displayId}`).emit('content-update', {
+        displayId,
+        mediaId: null,
+        action: 'stop'
+      });
+    });
+  });
+
+  // Admin requests display screenshot/ping
+  socket.on('ping-display', (data) => {
+    const { displayId } = data;
+    io.to(`display-${displayId}`).emit('ping', { timestamp: Date.now() });
+  });
+
+  // Handle disconnection
+  socket.on('disconnect', async () => {
+    console.log(`❌ Client disconnected: ${socket.id}`);
+
+    // Check if it was a display
+    if (socket.displayId) {
+      connectedDisplays.delete(socket.displayId);
+      try {
+        await db.execute(
+          "UPDATE displays SET status = 'offline' WHERE display_id = ?",
+          [socket.displayId]
+        );
+        io.to('admin-room').emit('display-status-change', {
+          displayId: socket.displayId,
+          status: 'offline'
+        });
+        emitStatsUpdate();
+      } catch (err) {
+        console.error('Error updating display offline status:', err);
+      }
+    }
+
+    // Check if it was an admin
+    if (adminSockets.has(socket.id)) {
+      adminSockets.delete(socket.id);
+    }
+  });
+});
+
+// Emit updated stats to all admins
+async function emitStatsUpdate() {
+  try {
+    const [totalResult] = await db.execute('SELECT COUNT(*) as total FROM displays');
+    const [onlineResult] = await db.execute("SELECT COUNT(*) as online FROM displays WHERE status = 'online'");
+    const [offlineResult] = await db.execute("SELECT COUNT(*) as offline FROM displays WHERE status = 'offline'");
+    const [mediaResult] = await db.execute('SELECT COUNT(*) as total FROM media');
+    const [broadcastResult] = await db.execute("SELECT COUNT(*) as active FROM broadcasts WHERE status = 'active'");
+
+    io.to('admin-room').emit('stats-update', {
+      totalDisplays: totalResult[0].total,
+      onlineDisplays: onlineResult[0].online,
+      offlineDisplays: offlineResult[0].offline,
+      totalMedia: mediaResult[0].total,
+      activeBroadcasts: broadcastResult[0].active
+    });
+  } catch (err) {
+    console.error('Stats update error:', err);
+  }
+}
+
+// =====================================================
+// Database Initialization (ensure tables, migrations & seed data)
+// =====================================================
+async function initDatabase() {
+  try {
+    await db.execute(`
+      CREATE TABLE IF NOT EXISTS admins (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        username VARCHAR(50) UNIQUE NOT NULL,
+        password_hash VARCHAR(255) NOT NULL,
+        email VARCHAR(100),
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+      )
+    `);
+
+    await db.execute(`
+      CREATE TABLE IF NOT EXISTS displays (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        display_id VARCHAR(20) UNIQUE NOT NULL,
+        name VARCHAR(100) NOT NULL,
+        location VARCHAR(200),
+        description TEXT,
+        status ENUM('online', 'offline') DEFAULT 'offline',
+        is_active BOOLEAN DEFAULT TRUE,
+        current_content_id INT DEFAULT NULL,
+        current_broadcast_id INT DEFAULT NULL,
+        last_active TIMESTAMP NULL,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+      )
+    `);
+
+    await db.execute(`
+      CREATE TABLE IF NOT EXISTS media (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        filename VARCHAR(255) NOT NULL,
+        original_name VARCHAR(255) NOT NULL,
+        file_type ENUM('image', 'video', 'pdf', 'announcement') NOT NULL,
+        mime_type VARCHAR(100),
+        file_size BIGINT DEFAULT 0,
+        file_path VARCHAR(500) NOT NULL,
+        thumbnail_path VARCHAR(500),
+        content_data LONGTEXT NULL,
+        duration INT DEFAULT NULL,
+        width INT DEFAULT NULL,
+        height INT DEFAULT NULL,
+        tags VARCHAR(500),
+        uploaded_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+      )
+    `);
+
+    // Safely migrate existing databases missing content_data column (compatible with MySQL 8 & MariaDB)
+    const [colCheck] = await db.execute(
+      `SELECT COUNT(*) AS cnt FROM INFORMATION_SCHEMA.COLUMNS
+       WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'media' AND COLUMN_NAME = 'content_data'`
+    );
+    if (colCheck[0].cnt === 0) {
+      await db.execute('ALTER TABLE media ADD COLUMN content_data LONGTEXT NULL');
+      console.log('✅ Migrated media table: added content_data column for persistent announcements');
+    }
+
+    await db.execute(`
+      CREATE TABLE IF NOT EXISTS broadcasts (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        broadcast_id VARCHAR(50) UNIQUE NOT NULL,
+        title VARCHAR(200) NOT NULL,
+        broadcast_type ENUM('group', 'individual') DEFAULT 'group',
+        status ENUM('active', 'scheduled', 'completed', 'failed', 'stopped') DEFAULT 'scheduled',
+        start_time TIMESTAMP NULL,
+        end_time TIMESTAMP NULL,
+        duration INT DEFAULT NULL,
+        priority ENUM('low', 'normal', 'high', 'urgent') DEFAULT 'normal',
+        display_count INT DEFAULT 0,
+        notes TEXT,
+        created_by INT,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+        FOREIGN KEY (created_by) REFERENCES admins(id) ON DELETE SET NULL
+      )
+    `);
+
+    await db.execute(`
+      CREATE TABLE IF NOT EXISTS broadcast_displays (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        broadcast_id INT NOT NULL,
+        display_id INT NOT NULL,
+        media_id INT NOT NULL,
+        status ENUM('pending', 'playing', 'completed', 'failed') DEFAULT 'pending',
+        assigned_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY (broadcast_id) REFERENCES broadcasts(id) ON DELETE CASCADE,
+        FOREIGN KEY (display_id) REFERENCES displays(id) ON DELETE CASCADE,
+        FOREIGN KEY (media_id) REFERENCES media(id) ON DELETE CASCADE,
+        UNIQUE KEY unique_broadcast_display (broadcast_id, display_id)
+      )
+    `);
+
+    // Seed default admin if not exists
+    const [admins] = await db.execute('SELECT id FROM admins LIMIT 1');
+    if (admins.length === 0) {
+      const passwordHash = await bcrypt.hash('admin123', 10);
+      await db.execute(
+        'INSERT INTO admins (username, password_hash, email) VALUES (?, ?, ?)',
+        ['admin', passwordHash, 'admin@broadcastsystem.com']
+      );
+      console.log('✅ Default admin created: username=admin, password=admin123');
+    }
+
+    // Seed 11 sample displays if displays table is empty
+    const [dispCount] = await db.execute('SELECT COUNT(*) AS cnt FROM displays');
+    if (dispCount[0].cnt === 0) {
+      const sampleDisplays = [
+        ['LED01', 'LED Display 01', 'Main Lobby', 'Primary entrance display'],
+        ['LED02', 'LED Display 02', 'Reception Area', 'Guest reception display'],
+        ['LED03', 'LED Display 03', 'Conference Room A', 'Conference room display'],
+        ['LED04', 'LED Display 04', 'Conference Room B', 'Secondary conference display'],
+        ['LED05', 'LED Display 05', 'Cafeteria', 'Staff cafeteria display'],
+        ['LED06', 'LED Display 06', 'Main Corridor', 'Hallway display - Floor 1'],
+        ['LED07', 'LED Display 07', 'Second Floor Lobby', 'Second floor entrance'],
+        ['LED08', 'LED Display 08', 'HR Department', 'HR department display'],
+        ['LED09', 'LED Display 09', 'IT Department', 'IT department display'],
+        ['LED10', 'LED Display 10', 'Executive Lounge', 'Executive area display'],
+        ['LED11', 'LED Display 11', 'Exit Gate', 'Building exit display']
+      ];
+      for (const [displayId, name, location, description] of sampleDisplays) {
+        await db.execute(
+          "INSERT IGNORE INTO displays (display_id, name, location, description, status, is_active) VALUES (?, ?, ?, ?, 'offline', TRUE)",
+          [displayId, name, location, description]
+        );
+      }
+      console.log('✅ Seeded 11 sample LED displays (LED01-LED11)');
+    }
+  } catch (err) {
+    console.error('Database init error:', err.message);
+  }
+}
+
+// =====================================================
+// Broadcast status auto-updater (runs every 30 seconds)
+// =====================================================
+setInterval(async () => {
+  try {
+    // Complete broadcasts that have passed their end_time
+    await db.execute(
+      `UPDATE broadcasts SET status = 'completed' 
+       WHERE status = 'active' AND end_time IS NOT NULL AND end_time < NOW()`
+    );
+
+    // Activate scheduled broadcasts that have reached their start_time
+    const [toActivate] = await db.execute(
+      `SELECT b.*, bd.display_id, bd.media_id FROM broadcasts b
+       JOIN broadcast_displays bd ON b.id = bd.broadcast_id
+       WHERE b.status = 'scheduled' AND b.start_time <= NOW()`
+    );
+
+    for (const broadcast of toActivate) {
+      await db.execute(
+        "UPDATE broadcasts SET status = 'active' WHERE id = ?",
+        [broadcast.id]
+      );
+      await db.execute(
+        "UPDATE displays SET current_content_id = ?, current_broadcast_id = ? WHERE id = ?",
+        [broadcast.media_id, broadcast.id, broadcast.display_id]
+      );
+
+      // Get display info to emit socket event
+      const [dispRows] = await db.execute('SELECT display_id FROM displays WHERE id = ?', [broadcast.display_id]);
+      const [mediaRows] = await db.execute('SELECT * FROM media WHERE id = ?', [broadcast.media_id]);
+      if (dispRows.length > 0 && mediaRows.length > 0) {
+        io.to(`display-${dispRows[0].display_id}`).emit('content-update', {
+          displayId: dispRows[0].display_id,
+          mediaId: mediaRows[0].id,
+          mediaName: mediaRows[0].original_name,
+          fileType: mediaRows[0].file_type,
+          filePath: mediaRows[0].file_path,
+          mimeType: mediaRows[0].mime_type
+        });
+      }
+    }
+
+    if (toActivate.length > 0) emitStatsUpdate();
+  } catch (err) {
+    // Silently continue
+  }
+}, 30000);
+
+// Production-safe global error handler
+app.use((err, req, res, next) => {
+  console.error('Unhandled API error:', err.message);
+  if (res.headersSent) return next(err);
+  const status = err.status || (err.message?.startsWith('CORS') ? 403 : 500);
+  res.status(status).json({
+    success: false,
+    message: process.env.NODE_ENV === 'production' && status === 500
+      ? 'Internal server error'
+      : err.message || 'Server error'
+  });
+});
+
+// Start server
+const PORT = Number(process.env.PORT) || 5000;
+
+server.on('error', (err) => {
+  if (err.code === 'EADDRINUSE') {
+    console.error(`\n❌ Port ${PORT} is already in use (EADDRINUSE).`);
+    console.error(`   Stop the existing process on port ${PORT} first (e.g., run "netstat -ano | findstr :${PORT}" then "taskkill /PID <pid> /F").\n`);
+    process.exit(1);
+  }
+  console.error('Server error:', err);
+});
+
+server.listen(PORT, async () => {
+  console.log(`\n🚀 Broadcast System Server running on port ${PORT}`);
+  console.log(`📡 Socket.IO enabled for real-time communication`);
+  console.log(`🌐 API: http://localhost:${PORT}/api`);
+  console.log(`🩺 Health: http://localhost:${PORT}/api/health`);
+  console.log(`📁 Uploads: http://localhost:${PORT}/uploads\n`);
+  const dbStatus = await db.testConnection();
+  if (dbStatus.connected) {
+    await initDatabase();
+  } else {
+    console.warn('⚠️  Retrying database initialization in 5 seconds...');
+    setTimeout(async () => {
+      const retry = await db.testConnection();
+      if (retry.connected) await initDatabase();
+    }, 5000);
+  }
+});
+
+module.exports = { app, io };
