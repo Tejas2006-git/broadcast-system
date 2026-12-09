@@ -17,19 +17,19 @@ export default function Login() {
     let active = true;
     const checkHealth = async () => {
       try {
-        const res = await axios.get('/api/health', { timeout: 4000 });
+        const res = await axios.get('/api/health', { timeout: 10000 });
         if (!active) return;
         if (res.data?.success && res.data?.service === 'broadcast-system-backend') {
           setServerStatus({ ok: true, text: `Server & MySQL (${res.data.dbName}) connected` });
         } else {
-          setServerStatus({ ok: false, text: res.data?.message || 'Unexpected backend response on port 5000' });
+          setServerStatus({ ok: false, text: res.data?.message || 'Unexpected backend response' });
         }
       } catch (err) {
         if (!active) return;
         const msg = err.response?.data?.message || (
           err.response?.status === 404
-            ? 'Another service is occupying port 5000 (/api/health returned 404)'
-            : 'Backend server unreachable on port 5000'
+            ? 'Backend health endpoint (/api/health) returned 404'
+            : 'Backend server is starting or unreachable. Please wait a moment and try again.'
         );
         setServerStatus({ ok: false, text: msg });
       }
@@ -43,7 +43,7 @@ export default function Login() {
     setError('');
     setLoading(true);
     try {
-      const result = await login(form.username, form.password);
+      const result = await login(form.username.trim(), form.password);
       if (result.success) {
         navigate('/');
       } else {
@@ -155,6 +155,10 @@ export default function Login() {
                   type="text"
                   name="admin_username"
                   autoComplete="off"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
+                  enterKeyHint="next"
                   placeholder="Enter username"
                   value={form.username}
                   onChange={e => setForm(f => ({ ...f, username: e.target.value }))}
@@ -173,6 +177,10 @@ export default function Login() {
                   type={showPass ? 'text' : 'password'}
                   name="admin_password"
                   autoComplete="new-password"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
+                  enterKeyHint="done"
                   placeholder="Enter password"
                   value={form.password}
                   onChange={e => setForm(f => ({ ...f, password: e.target.value }))}

@@ -16,9 +16,27 @@ export const useAuth = () => {
   return context;
 };
 
+const safeStorage = {
+  get(key) {
+    try {
+      return window.localStorage.getItem(key) || window.sessionStorage.getItem(key);
+    } catch {
+      return null;
+    }
+  },
+  set(key, value) {
+    try { window.localStorage.setItem(key, value); } catch {}
+    try { window.sessionStorage.setItem(key, value); } catch {}
+  },
+  remove(key) {
+    try { window.localStorage.removeItem(key); } catch {}
+    try { window.sessionStorage.removeItem(key); } catch {}
+  }
+};
+
 export const AuthProvider = ({ children }) => {
   const [user, setUser] = useState(null);
-  const [token, setToken] = useState(localStorage.getItem('token'));
+  const [token, setToken] = useState(() => safeStorage.get('token'));
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
@@ -47,12 +65,13 @@ export const AuthProvider = ({ children }) => {
 
   const login = async (username, password) => {
     try {
-      const res = await axios.post('/api/auth/login', { username, password });
+      const cleanUsername = String(username || '').trim();
+      const res = await axios.post('/api/auth/login', { username: cleanUsername, password });
       if (res.data?.success) {
         const { token: newToken, user: userData } = res.data;
         setToken(newToken);
         setUser(userData);
-        localStorage.setItem('token', newToken);
+        safeStorage.set('token', newToken);
         axios.defaults.headers.common['Authorization'] = `Bearer ${newToken}`;
         return { success: true };
       }
@@ -66,14 +85,14 @@ export const AuthProvider = ({ children }) => {
         if (status === 404) {
           return {
             success: false,
-            message: 'Login endpoint (/api/auth/login) not found on port 5000. Another application may be using port 5000.',
+            message: 'Login endpoint (/api/auth/login) was not found on the server.',
             status
           };
         }
         if (status === 502 || status === 504) {
           return {
             success: false,
-            message: 'Connection error. Backend server on port 5000 is not responding. Please start backend/server.js.',
+            message: 'Connection error. Backend server is starting or unreachable. Please try again in a few seconds.',
             status
           };
         }
@@ -81,7 +100,7 @@ export const AuthProvider = ({ children }) => {
       }
       return {
         success: false,
-        message: 'Connection error. Please check if the backend server is running on port 5000.'
+        message: 'Connection error. Please verify your internet connection and backend server status.'
       };
     }
   };
@@ -89,7 +108,7 @@ export const AuthProvider = ({ children }) => {
   const logout = () => {
     setUser(null);
     setToken(null);
-    localStorage.removeItem('token');
+    safeStorage.remove('token');
     delete axios.defaults.headers.common['Authorization'];
   };
 

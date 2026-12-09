@@ -8,14 +8,18 @@ const JWT_SECRET = process.env.JWT_SECRET || 'broadcast_system_secret_key_2024_c
 
 // POST /api/auth/login
 router.post('/login', async (req, res) => {
-  const { username, password } = req.body;
+  const cleanUsername = String(req.body?.username || '').trim();
+  const password = String(req.body?.password || '');
 
-  if (!username || !password) {
+  if (!cleanUsername || !password) {
     return res.status(400).json({ success: false, message: 'Username and password are required' });
   }
 
   try {
-    const [rows] = await db.execute('SELECT * FROM admins WHERE username = ?', [username]);
+    const [rows] = await db.execute(
+      'SELECT * FROM admins WHERE LOWER(TRIM(username)) = LOWER(?)',
+      [cleanUsername]
+    );
 
     if (rows.length === 0) {
       return res.status(401).json({ success: false, message: 'Invalid username or password' });
