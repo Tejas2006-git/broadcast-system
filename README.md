@@ -43,14 +43,17 @@ broadcast-system/
 │   └── vite.config.js          # Vite + API proxy config
 │
 ├── database/
-│   └── schema.sql              # MySQL database schema + seed data
+│   ├── schema.sql              # Local MySQL database schema + seed data
+│   └── schema_hosted.sql       # Hosted MySQL schema (Aiven / Railway)
 │
 ├── scripts/
 │   ├── setup.js                # Terminal: install backend + frontend deps
 │   └── start-all.js            # Terminal: run backend + frontend together
 ├── package.json                # Root terminal commands (npm run setup / npm start)
+├── START_APPLICATION.bat       # Windows: one-click launch (MySQL + Backend + Frontend + Browser)
+├── STOP_APPLICATION.bat        # Windows: safely stop only project processes
 ├── setup.bat                   # Windows: install all dependencies
-└── start.bat                   # Windows: start both servers
+└── start.bat                   # Windows: legacy launcher
 ```
 
 ---
@@ -66,45 +69,59 @@ Install the following before running the project:
 
 ---
 
-## ⚙️ Step 1 — MySQL Database Setup
+## ⚡ One-Click Startup (Windows — Recommended)
 
-1. Open **MySQL Workbench** or **MySQL Command Line**
-2. Run the following commands:
+Simply double-click **`START_APPLICATION.bat`** in the project root. It automatically:
+1. Checks Node.js, npm, `backend/.env` (auto-creates from `backend/.env.example` if missing), and installs missing dependencies.
+2. Starts **XAMPP MySQL/MariaDB** on port `3306` if not already running (and warns clearly if Windows `MySQL80` service is blocking port `3306`).
+3. Verifies MySQL database connectivity and automatically creates tables/seed data if the database is empty (without overwriting existing records).
+4. Starts the **Backend (`5000`)** and **Frontend (`5173`)** without opening duplicate processes if re-run.
+5. Opens **`http://localhost:5173`** in your browser automatically.
+
+To stop the application cleanly, double-click **`STOP_APPLICATION.bat`**.
+
+---
+
+## ⚙️ Step 1 — MySQL Database Setup (XAMPP)
+
+The backend automatically initializes `broadcast_system`, creates missing tables, and seeds `admin` + `LED01`–`LED11` on first startup.  
+If you want to import manually in XAMPP phpMyAdmin or MySQL CLI:
 
 ```sql
--- Create the database
-CREATE DATABASE broadcast_system;
-
--- Then run the full schema file:
-SOURCE path/to/database/schema.sql;
+CREATE DATABASE IF NOT EXISTS broadcast_system;
+USE broadcast_system;
+SOURCE database/schema.sql;
 ```
 
-Or open `database/schema.sql` in MySQL Workbench and execute it.
+> **Note on Port 3306 Conflicts:** If you also have `MySQL Server 8.0` (`MySQL80`) installed on Windows with Startup Type = Automatic, it can occupy port `3306` after reboot and prevent XAMPP MySQL from starting. Stop `MySQL80` (or set its Startup Type to `Manual` in `services.msc`) so XAMPP MySQL always owns port `3306`.
 
 ---
 
 ## ⚙️ Step 2 — Configure Backend Environment
 
-Open `backend/.env` and update your MySQL credentials:
+Copy `backend/.env.example` to `backend/.env` (done automatically by `START_APPLICATION.bat` and `npm run setup`):
 
 ```env
 PORT=5000
-DB_HOST=localhost
+NODE_ENV=development
+
+DB_HOST=127.0.0.1
 DB_PORT=3306
 DB_USER=root
-DB_PASSWORD=                              ← blank by default for XAMPP (or set your MySQL password)
+DB_PASSWORD=
 DB_NAME=broadcast_system
-JWT_SECRET=broadcast_system_secret_key_2024_change_in_production
+DB_SSL=false
+
+JWT_SECRET=change_this_to_a_long_random_secret_in_production
 JWT_EXPIRES_IN=24h
 FRONTEND_URL=http://localhost:5173
-NODE_ENV=development
 ```
 
 ---
 
-## ⚙️ Step 3 — Install Dependencies
+## ⚙️ Step 3 — Install Dependencies (Terminal Alternative)
 
-**Option A: Single terminal command (Recommended)**
+**Option A: Single terminal command**
 ```bash
 npm run setup
 ```
@@ -120,22 +137,23 @@ cd ../frontend
 npm install
 ```
 
-**Option C: Run setup.bat (Windows)**
-```
-Double-click setup.bat
-```
-
 ---
 
 ## 🚀 Step 4 — Start the Application
 
-**Option A: Run Backend + Frontend in ONE terminal (Recommended)**
+**Option A: One-Click Windows Launcher (Recommended)**
+```
+Double-click START_APPLICATION.bat
+```
+*(To stop safely: double-click `STOP_APPLICATION.bat`)*
+
+**Option B: Run Backend + Frontend in ONE terminal**
 ```bash
 npm start
 ```
-*(Automatically installs any missing dependencies, checks MySQL on port 3306, and runs both Backend and Frontend in the same terminal with `[BACKEND ]` and `[FRONTEND]` logs. Press `Ctrl+C` to stop both.)*
+*(Automatically checks `backend/.env`, missing `node_modules`, and MySQL on port `3306`, then runs Backend and Frontend in the same terminal. Press `Ctrl+C` to stop both.)*
 
-**Option B: Run in TWO separate terminals**
+**Option C: Run in TWO separate terminals**
 
 Terminal 1 — Backend:
 ```bash
@@ -147,11 +165,6 @@ Terminal 2 — Frontend:
 ```bash
 cd frontend
 npm run dev -- --host
-```
-
-**Option C: Run start.bat (Windows)**
-```
-Double-click start.bat
 ```
 
 ---

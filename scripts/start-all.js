@@ -9,10 +9,35 @@ const backendDir = path.join(rootDir, 'backend');
 const frontendDir = path.join(rootDir, 'frontend');
 const npmCmd = process.platform === 'win32' ? 'npm.cmd' : 'npm';
 
-function ensureDependencies(dir, label) {
+function ensureBackendEnv() {
+  const envPath = path.join(backendDir, '.env');
+  const examplePath = path.join(backendDir, '.env.example');
+  if (!fs.existsSync(envPath) && fs.existsSync(examplePath)) {
+    fs.copyFileSync(examplePath, envPath);
+    console.log('✅ Created backend/.env from backend/.env.example');
+  }
+}
+
+function hasMissingDependencies(dir) {
+  const pkgPath = path.join(dir, 'package.json');
   const modulesDir = path.join(dir, 'node_modules');
-  if (!fs.existsSync(modulesDir)) {
-    console.log(`📦 ${label} node_modules missing — running npm install...`);
+  if (!fs.existsSync(modulesDir)) return true;
+  if (!fs.existsSync(pkgPath)) return false;
+  try {
+    const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+    const allDeps = Object.keys({
+      ...(pkg.dependencies || {}),
+      ...(pkg.devDependencies || {})
+    });
+    return allDeps.some((dep) => !fs.existsSync(path.join(modulesDir, dep, 'package.json')));
+  } catch {
+    return true;
+  }
+}
+
+function ensureDependencies(dir, label) {
+  if (hasMissingDependencies(dir)) {
+    console.log(`📦 Installing/updating ${label} dependencies...`);
     const res = process.platform === 'win32'
       ? spawnSync('cmd.exe', ['/c', 'npm', 'install'], { cwd: dir, stdio: 'inherit', shell: false })
       : spawnSync('npm', ['install'], { cwd: dir, stdio: 'inherit', shell: false });
@@ -88,6 +113,7 @@ async function main() {
   console.log('  Smart Campus Digital Signage & Broadcast Management System');
   console.log('===================================================================');
 
+  ensureBackendEnv();
   ensureDependencies(backendDir, 'Backend');
   ensureDependencies(frontendDir, 'Frontend');
 

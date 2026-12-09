@@ -1,8 +1,17 @@
 const { spawnSync } = require('child_process');
+const fs = require('fs');
 const path = require('path');
 
 const rootDir = path.resolve(__dirname, '..');
-const npmCmd = process.platform === 'win32' ? 'npm.cmd' : 'npm';
+
+function ensureBackendEnv() {
+  const envPath = path.join(rootDir, 'backend', '.env');
+  const examplePath = path.join(rootDir, 'backend', '.env.example');
+  if (!fs.existsSync(envPath) && fs.existsSync(examplePath)) {
+    fs.copyFileSync(examplePath, envPath);
+    console.log('✅ Created backend/.env from backend/.env.example');
+  }
+}
 
 function installDir(name) {
   const cwd = path.join(rootDir, name);
@@ -21,6 +30,7 @@ console.log('====================================================');
 console.log('  Smart Campus Digital Signage — Terminal Setup');
 console.log('====================================================');
 
+ensureBackendEnv();
 installDir('backend');
 installDir('frontend');
 

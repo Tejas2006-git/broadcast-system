@@ -23,6 +23,7 @@ CREATE TABLE IF NOT EXISTS displays (
     is_active BOOLEAN DEFAULT TRUE,
     current_content_id INT DEFAULT NULL,
     current_broadcast_id INT DEFAULT NULL,
+    connected_at TIMESTAMP NULL,
     last_active TIMESTAMP NULL,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
@@ -70,11 +71,24 @@ CREATE TABLE IF NOT EXISTS broadcast_displays (
     display_id INT NOT NULL,
     media_id INT NOT NULL,
     status ENUM('pending', 'playing', 'completed', 'failed') DEFAULT 'pending',
+    error_message TEXT NULL,
     assigned_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     FOREIGN KEY (broadcast_id) REFERENCES broadcasts(id) ON DELETE CASCADE,
     FOREIGN KEY (display_id) REFERENCES displays(id) ON DELETE CASCADE,
     FOREIGN KEY (media_id) REFERENCES media(id) ON DELETE CASCADE,
     UNIQUE KEY unique_broadcast_display (broadcast_id, display_id)
+);
+
+CREATE TABLE IF NOT EXISTS tv_pairing_codes (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    code VARCHAR(12) UNIQUE NOT NULL,
+    tv_name VARCHAR(100) NULL,
+    location VARCHAR(200) NULL,
+    display_id VARCHAR(20) NULL,
+    status ENUM('pending', 'paired', 'expired') DEFAULT 'pending',
+    expires_at TIMESTAMP NOT NULL,
+    paired_at TIMESTAMP NULL,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 
 -- Default admin account (password: admin123)

@@ -3,11 +3,13 @@ import { Outlet, NavLink, useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import {
   LayoutDashboard, Monitor, Image, Radio, History,
-  Settings, LogOut, Wifi, ChevronRight
+  Settings, LogOut, Wifi, ChevronRight, Tv, Cast
 } from 'lucide-react';
 
 const navItems = [
   { to: '/', icon: LayoutDashboard, label: 'Overview', end: true },
+  { to: '/connect-tv', icon: Cast, label: 'Connect TV / LED' },
+  { to: '/connected-tvs', icon: Tv, label: 'Connected TVs' },
   { to: '/displays', icon: Monitor, label: 'Display Management' },
   { to: '/media', icon: Image, label: 'Media Library' },
   { to: '/broadcast', icon: Radio, label: 'Create Broadcast' },

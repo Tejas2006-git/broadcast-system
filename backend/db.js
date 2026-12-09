@@ -62,6 +62,37 @@ async function testConnection() {
       database: dbConfig.database
     };
   } catch (error) {
+    // If local database does not exist yet on a fresh XAMPP installation, create it safely
+    if (
+      error.code === 'ER_BAD_DB_ERROR' &&
+      ['localhost', '127.0.0.1'].includes(dbConfig.host) &&
+      dbConfig.database
+    ) {
+      try {
+        const bootstrapConn = await mysql.createConnection({
+          host: dbConfig.host,
+          port: dbConfig.port,
+          user: dbConfig.user,
+          password: dbConfig.password
+        });
+        await bootstrapConn.query(`CREATE DATABASE IF NOT EXISTS \`${dbConfig.database.replace(/`/g, '')}\``);
+        await bootstrapConn.end();
+
+        const retryConn = await pool.getConnection();
+        await retryConn.query('SELECT 1');
+        retryConn.release();
+        console.log(`✅ Created and connected local MySQL database "${dbConfig.database}"`);
+        return {
+          connected: true,
+          host: dbConfig.host,
+          port: dbConfig.port,
+          database: dbConfig.database
+        };
+      } catch (bootstrapErr) {
+        console.error('❌ Database bootstrap failed:', bootstrapErr.message);
+      }
+    }
+
     console.error('❌ Database connection failed:', error.message);
     return {
       connected: false,

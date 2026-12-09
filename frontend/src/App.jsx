@@ -10,6 +10,9 @@ import CreateBroadcast from './pages/CreateBroadcast';
 import BroadcastHistory from './pages/BroadcastHistory';
 import Settings from './pages/Settings';
 import DisplayPlayer from './pages/DisplayPlayer';
+import ConnectTV from './pages/ConnectTV';
+import ConnectedTVs from './pages/ConnectedTVs';
+import TVReceiver from './pages/TVReceiver';
 
 function ProtectedRoute({ children }) {
   const { user, loading } = useAuth();
@@ -32,12 +35,16 @@ function AppRoutes() {
     <Routes>
       <Route path="/login" element={user ? <Navigate to="/" replace /> : <Login />} />
       <Route path="/display/:displayId" element={<DisplayPlayer />} />
+      <Route path="/tv" element={<TVReceiver />} />
+      <Route path="/tv/:displayId" element={<TVReceiver />} />
       <Route path="/" element={
         <ProtectedRoute>
           <Layout />
         </ProtectedRoute>
       }>
         <Route index element={<Dashboard />} />
+        <Route path="connect-tv" element={<ConnectTV />} />
+        <Route path="connected-tvs" element={<ConnectedTVs />} />
         <Route path="displays" element={<Displays />} />
         <Route path="media" element={<MediaLibrary />} />
         <Route path="broadcast" element={<CreateBroadcast />} />

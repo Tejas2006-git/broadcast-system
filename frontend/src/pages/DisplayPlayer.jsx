@@ -3,7 +3,7 @@ import { useParams } from 'react-router-dom';
 import axios from 'axios';
 import { io } from 'socket.io-client';
 
-import { BACKEND_URL as API, getMediaUrl } from '../utils/api';
+import { SOCKET_URL as API, getMediaUrl } from '../utils/api';
 
 export default function DisplayPlayer() {
   const { displayId } = useParams();
@@ -55,7 +55,14 @@ export default function DisplayPlayer() {
       const socket = io(API, {
         reconnection: true,
         reconnectionAttempts: Infinity,
-        reconnectionDelay: 2000
+        reconnectionDelay: 2000,
+        transports: ['websocket', 'polling']
+      });
+
+      socket.on('connect_error', () => {
+        if (typeof window !== 'undefined' && socket.io.uri !== window.location.origin) {
+          socket.io.uri = window.location.origin;
+        }
       });
 
       socketRef.current = socket;

@@ -6,7 +6,7 @@ import {
   ChevronRight, ChevronLeft, Zap, Users, User, X, AlertCircle, CheckCircle
 } from 'lucide-react';
 
-import { BACKEND_URL as API, getMediaUrl, getDisplayPlayerUrl } from '../utils/api';
+import { SOCKET_URL as API, getMediaUrl, getDisplayPlayerUrl } from '../utils/api';
 let socket = null;
 
 function StepIndicator({ step, current }) {
@@ -54,15 +54,40 @@ export default function CreateBroadcast() {
           axios.get('/api/displays')
         ]);
         if (mediaRes.data.success) setMedia(mediaRes.data.data);
-        if (displayRes.data.success) setDisplays(displayRes.data.data);
+        if (displayRes.data.success) {
+          const sorted = [...displayRes.data.data].sort((a, b) => {
+            if (a.status === 'online' && b.status !== 'online') return -1;
+            if (b.status === 'online' && a.status !== 'online') return 1;
+            const aTv = a.display_id?.startsWith('TV');
+            const bTv = b.display_id?.startsWith('TV');
+            if (aTv && !bTv) return -1;
+            if (bTv && !aTv) return 1;
+            return (a.display_id || '').localeCompare(b.display_id || '');
+          });
+          setDisplays(sorted);
+        }
       } catch (err) {
         setError('Failed to load data. Please check if the server is running.');
       } finally { setLoading(false); }
     };
     fetchData();
 
-    socket = io(API);
+    socket = io(API, { transports: ['websocket', 'polling'] });
     socket.emit('join-admin');
+    socket.on('broadcast-delivery-update', (ack) => {
+      setResult((prev) => {
+        if (!prev?.deliveryResults) return prev;
+        if (ack.broadcastId && prev.broadcastId && ack.broadcastId !== prev.broadcastId) return prev;
+        return {
+          ...prev,
+          deliveryResults: prev.deliveryResults.map((r) =>
+            r.displayId === ack.displayId
+              ? { ...r, delivered: ack.status === 'playing', status: ack.status, error: ack.error || null }
+              : r
+          )
+        };
+      });
+    });
     return () => { if (socket) socket.disconnect(); };
   }, []);
 
@@ -101,8 +126,8 @@ export default function CreateBroadcast() {
       let payload = {
         title: config.title,
         broadcast_type: broadcastType,
-        start_time: config.startTime || null,
-        end_time: config.endTime || null,
+        start_time: config.startTime ? new Date(config.startTime).toISOString() : null,
+        end_time: config.endTime ? new Date(config.endTime).toISOString() : null,
         duration: config.duration || null,
         priority: config.priority,
         notes: config.notes
@@ -110,10 +135,10 @@ export default function CreateBroadcast() {
 
       if (broadcastType === 'group') {
         payload.mediaId = selectedMedia.id;
-        payload.displayIds = selectedDisplays.map(d => d.id);
+        payload.displayIds = selectedDisplays.map(d => d.display_id);
       } else {
         payload.assignments = selectedDisplays.map(d => ({
-          displayId: d.id,
+          displayId: d.display_id,
           mediaId: individualAssignments[d.id].id
         }));
       }
@@ -121,36 +146,6 @@ export default function CreateBroadcast() {
       const res = await axios.post('/api/broadcasts', payload);
 
       if (res.data.success) {
-        const { broadcast, assignments, broadcastId } = res.data.data;
-
-        // Emit Socket.IO event for real-time update to displays
-        if (broadcastType === 'group') {
-          socket.emit('start-broadcast', {
-            broadcastId: broadcastId,
-            broadcastType: 'group',
-            displayIds: selectedDisplays.map(d => d.display_id),
-            mediaInfo: selectedMedia
-          });
-        } else {
-          const assignmentPayload = assignments.map(a => ({
-            displayId: a.display_code,
-            mediaInfo: {
-              id: a.media_id,
-              original_name: a.media_name,
-              file_type: a.file_type,
-              file_path: a.file_path,
-              mime_type: a.mime_type
-            }
-          }));
-          socket.emit('start-broadcast', {
-            broadcastId: broadcastId,
-            broadcastType: 'individual',
-            displayIds: selectedDisplays.map(d => d.display_id),
-            assignments: assignmentPayload,
-            mediaInfo: selectedMedia
-          });
-        }
-
         setResult(res.data.data);
         setStep(5);
       } else {
@@ -298,7 +293,12 @@ export default function CreateBroadcast() {
                     {isSel && <span style={{ color: '#fff', fontSize: 11 }}>✓</span>}
                   </div>
                   <div style={{ flex: 1, minWidth: 0 }}>
-                    <div style={{ fontSize: 14, fontWeight: 600, color: 'var(--text-primary)' }}>{d.name}</div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                      <span style={{ fontSize: 14, fontWeight: 600, color: 'var(--text-primary)' }}>{d.name}</span>
+                      <span style={{ fontSize: 11, fontFamily: 'monospace', color: '#3b82f6', background: 'rgba(59,130,246,0.12)', padding: '1px 6px', borderRadius: 4 }}>
+                        {d.display_id}
+                      </span>
+                    </div>
                     <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>{d.location || d.display_id}</div>
                   </div>
                   <span className={`badge badge-${d.status}`} style={{ fontSize: 10 }}>{d.status}</span>
@@ -459,12 +459,17 @@ export default function CreateBroadcast() {
           </div>
 
           <div style={{ padding: 16, background: 'rgba(59,130,246,0.08)', borderRadius: 10, border: '1px solid rgba(59,130,246,0.2)', marginBottom: 28, textAlign: 'left' }}>
-            <p style={{ fontSize: 13, color: '#94a3b8', marginBottom: 8, fontWeight: 600 }}>🖥️ Open these URLs to verify display content:</p>
-            <div style={{ display: 'grid', gap: 4 }}>
-              {selectedDisplays.map(d => (
-                <div key={d.id} style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-                  <span style={{ fontSize: 11, color: 'var(--text-muted)', width: 60 }}>{d.display_id}:</span>
-                  <code style={{ fontSize: 12, color: '#3b82f6' }}>{getDisplayPlayerUrl(d.display_id)}</code>
+            <p style={{ fontSize: 13, color: '#94a3b8', marginBottom: 8, fontWeight: 600 }}>📡 Live Delivery &amp; Playback Status:</p>
+            <div style={{ display: 'grid', gap: 6 }}>
+              {(result.deliveryResults || selectedDisplays.map(d => ({ displayId: d.display_id, displayName: d.name, status: 'pending' }))).map(d => (
+                <div key={d.displayId} style={{ display: 'flex', gap: 10, alignItems: 'center', justifyContent: 'space-between', padding: '6px 10px', borderRadius: 8, background: 'rgba(15,23,42,0.5)' }}>
+                  <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                    <span style={{ fontSize: 11, fontFamily: 'monospace', color: '#3b82f6' }}>{d.displayId}</span>
+                    <span style={{ fontSize: 12, color: 'var(--text-primary)' }}>{d.displayName}</span>
+                  </div>
+                  <span style={{ fontSize: 11, fontWeight: 600, color: d.status === 'failed' ? '#ef4444' : d.delivered ? '#10b981' : '#fbbf24' }}>
+                    {d.status === 'failed' ? `Failed: ${d.error || 'Error'}` : d.delivered ? 'Playing Live' : (d.error || 'Queued (Offline)')}
+                  </span>
                 </div>
               ))}
             </div>

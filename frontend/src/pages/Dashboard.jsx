@@ -1,10 +1,11 @@
 import React, { useEffect, useState, useCallback } from 'react';
 import axios from 'axios';
 import { io } from 'socket.io-client';
-import { Monitor, Wifi, WifiOff, Image, Radio, TrendingUp, RefreshCw, Activity } from 'lucide-react';
+import { useNavigate } from 'react-router-dom';
+import { Monitor, Wifi, WifiOff, Image, Radio, TrendingUp, RefreshCw, Activity, Tv, Cast } from 'lucide-react';
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, Cell } from 'recharts';
 
-import { BACKEND_URL as API } from '../utils/api';
+import { SOCKET_URL as API } from '../utils/api';
 let socket = null;
 
 function StatCard({ icon: Icon, label, value, color, sub }) {
@@ -57,6 +58,7 @@ function DisplayStatusRow({ display }) {
 }
 
 export default function Dashboard() {
+  const navigate = useNavigate();
   const [stats, setStats] = useState({ totalDisplays: 0, onlineDisplays: 0, offlineDisplays: 0, totalMedia: 0, activeBroadcasts: 0 });
   const [displays, setDisplays] = useState([]);
   const [recentBroadcasts, setRecentBroadcasts] = useState([]);
@@ -118,7 +120,21 @@ export default function Dashboard() {
           <h1 className="page-title">System Overview</h1>
           <p className="page-subtitle">Monitor your LED display network in real-time</p>
         </div>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+          <button
+            className="btn btn-primary"
+            onClick={() => navigate('/connect-tv')}
+            style={{
+              background: 'linear-gradient(135deg, #2563eb, #7c3aed)',
+              boxShadow: '0 4px 18px rgba(59,130,246,0.35)',
+              fontWeight: 600
+            }}
+          >
+            <Cast size={16} /> Connect TV / LED
+          </button>
+          <button className="btn btn-secondary" onClick={() => navigate('/connected-tvs')}>
+            <Tv size={15} /> Connected TVs
+          </button>
           <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>
             Updated: {lastUpdated.toLocaleTimeString()}
           </span>

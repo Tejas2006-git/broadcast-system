@@ -253,6 +253,10 @@ router.delete('/:id', authenticateToken, async (req, res) => {
       }
     }
 
+    await db.execute(
+      'UPDATE displays SET current_content_id = NULL WHERE current_content_id = ?',
+      [req.params.id]
+    );
     await db.execute('DELETE FROM media WHERE id = ?', [req.params.id]);
     const io = req.app.get('io');
     if (io) io.to('admin-room').emit('stats-update-needed');

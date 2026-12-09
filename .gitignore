@@ -39,3 +39,6 @@ database/*export*.sql
 # Exclude dependencies and build output
 **/node_modules/
 **/dist/
+
+# Runtime startup markers
+.run_*

@@ -69,9 +69,11 @@ router.get('/:id', authenticateToken, async (req, res) => {
 router.get('/player/:displayId', async (req, res) => {
   try {
     const [rows] = await db.execute(`
-      SELECT d.*, m.original_name as content_name, m.file_type, m.file_path, m.mime_type
+      SELECT d.*, m.original_name as content_name, m.file_type, m.file_path, m.mime_type,
+             b.broadcast_id as current_broadcast_code
       FROM displays d
       LEFT JOIN media m ON d.current_content_id = m.id
+      LEFT JOIN broadcasts b ON d.current_broadcast_id = b.id
       WHERE d.display_id = ?
     `, [req.params.displayId]);
 

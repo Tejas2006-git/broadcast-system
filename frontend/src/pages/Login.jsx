@@ -144,7 +144,7 @@ export default function Login() {
             </div>
           )}
 
-          <form onSubmit={handleSubmit}>
+          <form onSubmit={handleSubmit} autoComplete="off">
             <div style={{ marginBottom: 20 }}>
               <label>Username</label>
               <div style={{ position: 'relative' }}>
@@ -153,6 +153,8 @@ export default function Login() {
                   className="input"
                   style={{ paddingLeft: 42 }}
                   type="text"
+                  name="admin_username"
+                  autoComplete="off"
                   placeholder="Enter username"
                   value={form.username}
                   onChange={e => setForm(f => ({ ...f, username: e.target.value }))}
@@ -169,6 +171,8 @@ export default function Login() {
                   className="input"
                   style={{ paddingLeft: 42, paddingRight: 42 }}
                   type={showPass ? 'text' : 'password'}
+                  name="admin_password"
+                  autoComplete="new-password"
                   placeholder="Enter password"
                   value={form.password}
                   onChange={e => setForm(f => ({ ...f, password: e.target.value }))}
@@ -198,28 +202,11 @@ export default function Login() {
               ) : (
                 <>
                   <Lock size={18} />
-                  Sign In to Dashboard
+                  Login
                 </>
               )}
             </button>
           </form>
-
-          <div style={{
-            marginTop: 28, padding: '14px 16px', borderRadius: 10,
-            background: 'rgba(59,130,246,0.08)', border: '1px solid rgba(59,130,246,0.2)'
-          }}>
-            <p style={{ fontSize: 12, color: '#64748b', marginBottom: 6, fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.05em' }}>Demo Credentials</p>
-            <div style={{ display: 'flex', gap: 24 }}>
-              <div>
-                <span style={{ fontSize: 12, color: '#94a3b8' }}>Username: </span>
-                <span style={{ fontSize: 13, color: '#3b82f6', fontWeight: 600, fontFamily: 'monospace' }}>admin</span>
-              </div>
-              <div>
-                <span style={{ fontSize: 12, color: '#94a3b8' }}>Password: </span>
-                <span style={{ fontSize: 13, color: '#3b82f6', fontWeight: 600, fontFamily: 'monospace' }}>admin123</span>
-              </div>
-            </div>
-          </div>
         </div>
 
         <p style={{ textAlign: 'center', marginTop: 24, fontSize: 13, color: '#334155' }}>

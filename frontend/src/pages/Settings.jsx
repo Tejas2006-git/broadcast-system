@@ -183,12 +183,12 @@ export default function Settings() {
           </div>
           <div style={{ display: 'grid', gap: 12 }}>
             {[
-              ['Default Login', 'admin / admin123'],
-              ['Change Password', 'Use the form above or update DB directly'],
-              ['Add Display', 'Go to Display Management → Add Display'],
+              ['Change Password', 'Use the form above to update administrator credentials'],
+              ['Connect TV', 'Go to Connect TV / LED → Pair via pairing code or QR code'],
+              ['Connected TVs', 'Go to Connected TVs → Manage, disconnect, reconnect & broadcast'],
               ['Upload Media', 'Go to Media Library → Upload or Drag & Drop'],
               ['Start Broadcast', 'Go to Create Broadcast → Follow 4-step wizard'],
-              ['View Display', 'Open /display/[LED_ID] in a new browser window'],
+              ['TV Receiver Mode', 'Open /tv on a Smart TV or browser to pair and receive content'],
             ].map(([k, v]) => (
               <div key={k} style={{ display: 'flex', gap: 12, alignItems: 'flex-start' }}>
                 <CheckCircle size={14} color="#10b981" style={{ marginTop: 2, flexShrink: 0 }} />
