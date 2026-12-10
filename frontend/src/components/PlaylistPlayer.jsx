@@ -74,6 +74,13 @@ export default function PlaylistPlayer({
   const imageTimerRef = useRef(null);
   const skipTimerRef = useRef(null);
   const hudTimerRef = useRef(null);
+  const onPlaylistCompletedRef = useRef(onPlaylistCompleted);
+  const onPlaybackAckRef = useRef(onPlaybackAck);
+
+  useEffect(() => {
+    onPlaylistCompletedRef.current = onPlaylistCompleted;
+    onPlaybackAckRef.current = onPlaybackAck;
+  }, [onPlaylistCompleted, onPlaybackAck]);
 
   // Preserve index across temporary reconnects when signature is unchanged; reset only for a new playlist
   useEffect(() => {
@@ -103,7 +110,7 @@ export default function PlaylistPlayer({
     } else if (currentIndex >= playlist.length) {
       setCurrentIndex(0);
     }
-  }, [playlist, playlistSignature, storageKey, currentIndex]);
+  }, [playlistSignature, playlist.length, storageKey, currentIndex]);
 
   // Persist current position so temporary network refresh resumes cleanly
   useEffect(() => {
@@ -113,39 +120,42 @@ export default function PlaylistPlayer({
     } catch {
       // ignore storage errors
     }
-  }, [storageKey, playlistSignature, currentIndex, playlist]);
+  }, [storageKey, playlistSignature, currentIndex, playlist.length]);
 
   const currentItem = playlist[currentIndex] || null;
+  const playlistLength = playlist.length;
 
   const advanceToNext = useCallback(() => {
     clearTimeout(imageTimerRef.current);
     clearTimeout(skipTimerRef.current);
     setMediaError('');
 
-    if (!playlist || playlist.length === 0) return;
+    if (playlistLength === 0) return;
 
-    const isLast = currentIndex >= playlist.length - 1;
-    if (isLast) {
-      if (loopPlaylist) {
-        setCurrentIndex(0);
-      } else {
-        onPlaylistCompleted?.();
+    setCurrentIndex((prevIdx) => {
+      if (prevIdx >= playlistLength - 1) {
+        if (loopPlaylist) return 0;
+        setTimeout(() => onPlaylistCompletedRef.current?.(), 0);
+        return prevIdx;
       }
-    } else {
-      setCurrentIndex((idx) => (idx + 1 < playlist.length ? idx + 1 : 0));
-    }
-  }, [playlist, currentIndex, loopPlaylist, onPlaylistCompleted]);
+      return prevIdx + 1;
+    });
+  }, [playlistLength, loopPlaylist]);
 
-  // Timed advancement for images, PDFs, and announcements
+  // Timed advancement for images, PDFs, and announcements (depends only on stable primitives)
+  const currentMediaId = currentItem?.mediaId || null;
+  const currentFileType = currentItem?.fileType || null;
+  const currentDurationSec = currentItem?.durationSeconds || null;
+
   useEffect(() => {
     clearTimeout(imageTimerRef.current);
     clearTimeout(skipTimerRef.current);
 
-    if (!currentItem || currentItem.fileType === 'video') return;
-    if (playlist.length <= 1 && loopPlaylist) return;
+    if (!currentMediaId || currentFileType === 'video') return;
+    if (playlistLength <= 1 && loopPlaylist) return;
 
-    const seconds = Number(currentItem.durationSeconds) > 0
-      ? Number(currentItem.durationSeconds)
+    const seconds = Number(currentDurationSec) > 0
+      ? Number(currentDurationSec)
       : Number(imageDuration) > 0
         ? Number(imageDuration)
         : 10;
@@ -155,12 +165,12 @@ export default function PlaylistPlayer({
     }, seconds * 1000);
 
     return () => clearTimeout(imageTimerRef.current);
-  }, [currentItem, currentIndex, playlist.length, loopPlaylist, imageDuration, advanceToNext]);
+  }, [playlistSignature, currentIndex, currentMediaId, currentFileType, currentDurationSec, playlistLength, loopPlaylist, imageDuration, advanceToNext]);
 
   // Ensure video playback starts cleanly under browser autoplay policies
   useEffect(() => {
     const vid = videoRef.current;
-    if (!vid || !currentItem || currentItem.fileType !== 'video') return;
+    if (!vid || !currentMediaId || currentFileType !== 'video') return;
     const playPromise = vid.play();
     if (playPromise && typeof playPromise.catch === 'function') {
       playPromise.catch(() => {
@@ -171,7 +181,7 @@ export default function PlaylistPlayer({
         }
       });
     }
-  }, [currentItem, currentIndex, muted]);
+  }, [playlistSignature, currentIndex, currentMediaId, currentFileType, muted]);
 
   useEffect(() => {
     return () => {
@@ -197,7 +207,7 @@ export default function PlaylistPlayer({
 
   const handleItemError = (msg) => {
     setMediaError(msg);
-    onPlaybackAck?.({
+    onPlaybackAckRef.current?.({
       broadcastId,
       broadcastDbId,
       mediaId: currentItem?.mediaId

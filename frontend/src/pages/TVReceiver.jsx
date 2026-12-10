@@ -6,6 +6,24 @@ import { Tv, Wifi, WifiOff, AlertCircle, RotateCcw } from 'lucide-react';
 import { SOCKET_URL } from '../utils/api';
 import PlaylistPlayer from '../components/PlaylistPlayer';
 
+function StandbyClock() {
+  const [time, setTime] = useState(new Date());
+  useEffect(() => {
+    const timer = setInterval(() => setTime(new Date()), 1000);
+    return () => clearInterval(timer);
+  }, []);
+  return (
+    <>
+      <div style={{ fontSize: 42, fontWeight: 300, color: '#e2e8f0', fontFamily: 'monospace', marginBottom: 6 }}>
+        {time.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: true })}
+      </div>
+      <div style={{ fontSize: 14, color: '#64748b' }}>
+        {time.toLocaleDateString('en-US', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })}
+      </div>
+    </>
+  );
+}
+
 export default function TVReceiver() {
   const { displayId: routeDisplayId } = useParams();
   const [searchParams] = useSearchParams();
@@ -34,15 +52,9 @@ export default function TVReceiver() {
   const [connected, setConnected] = useState(false);
   const [adminDisconnected, setAdminDisconnected] = useState(false);
   const [loading, setLoading] = useState(Boolean(routeDisplayId || storedId));
-  const [time, setTime] = useState(new Date());
 
   const socketRef = useRef(null);
   const heartbeatRef = useRef(null);
-
-  useEffect(() => {
-    const timer = setInterval(() => setTime(new Date()), 1000);
-    return () => clearInterval(timer);
-  }, []);
 
   useEffect(() => {
     if (routeDisplayId && routeDisplayId !== activeDisplayId) {
@@ -64,12 +76,9 @@ export default function TVReceiver() {
 
   const applyPayload = useCallback((payload) => {
     if (!payload || payload.action === 'stop' || (payload.mediaId === null && (!payload.playlist || payload.playlist.length === 0))) {
-      setPlaybackState({
-        playlist: [],
-        broadcastId: null,
-        broadcastDbId: null,
-        loopPlaylist: true,
-        imageDuration: 10
+      setPlaybackState((prev) => {
+        if (prev.playlist.length === 0 && !prev.broadcastDbId) return prev;
+        return { playlist: [], broadcastId: null, broadcastDbId: null, loopPlaylist: true, imageDuration: 10 };
       });
       return;
     }
@@ -88,14 +97,26 @@ export default function TVReceiver() {
           }]
         : [];
 
-    setPlaybackState({
-      playlist: items,
-      broadcastId: payload.broadcastId || null,
-      broadcastDbId: payload.broadcastDbId || null,
-      loopPlaylist: payload.loopPlaylist !== undefined ? Boolean(payload.loopPlaylist) : true,
-      imageDuration: Number(payload.imageDuration) > 0 ? Number(payload.imageDuration) : 10
+    const nextLoop = payload.loopPlaylist !== undefined ? Boolean(payload.loopPlaylist) : true;
+    const nextImgDur = Number(payload.imageDuration) > 0 ? Number(payload.imageDuration) : 10;
+    const nextSig = `${payload.broadcastDbId || ''}:${nextLoop}:${nextImgDur}:${items.map((p) => `${p.mediaId}-${p.durationSeconds || ''}`).join(',')}`;
+
+    setPlaybackState((prev) => {
+      const prevSig = `${prev.broadcastDbId || ''}:${prev.loopPlaylist}:${prev.imageDuration}:${prev.playlist.map((p) => `${p.mediaId}-${p.durationSeconds || ''}`).join(',')}`;
+      if (prevSig === nextSig) return prev;
+      return {
+        playlist: items,
+        broadcastId: payload.broadcastId || null,
+        broadcastDbId: payload.broadcastDbId || null,
+        loopPlaylist: nextLoop,
+        imageDuration: nextImgDur
+      };
     });
   }, []);
+
+  const handlePlaylistCompleted = useCallback(() => {
+    applyPayload({ action: 'stop' });
+  }, [applyPayload]);
 
   const syncAssignedContent = useCallback(async (showSpinner = false) => {
     if (!activeDisplayId) {
@@ -416,12 +437,7 @@ export default function TVReceiver() {
             {displayInfo?.location || 'Campus Display'} · ID: <span style={{ fontFamily: 'monospace', color: '#3b82f6' }}>{activeDisplayId}</span>
           </p>
 
-          <div style={{ fontSize: 42, fontWeight: 300, color: '#e2e8f0', fontFamily: 'monospace', marginBottom: 6 }}>
-            {time.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: true })}
-          </div>
-          <div style={{ fontSize: 14, color: '#64748b' }}>
-            {time.toLocaleDateString('en-US', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })}
-          </div>
+          <StandbyClock />
         </div>
       )}
 
@@ -435,7 +451,7 @@ export default function TVReceiver() {
           loopPlaylist={playbackState.loopPlaylist}
           imageDuration={playbackState.imageDuration}
           onPlaybackAck={sendPlaybackAck}
-          onPlaylistCompleted={() => applyPayload({ action: 'stop' })}
+          onPlaylistCompleted={handlePlaylistCompleted}
         />
       )}
 

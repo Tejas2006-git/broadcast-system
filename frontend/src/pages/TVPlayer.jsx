@@ -8,6 +8,26 @@ import PlaylistPlayer from '../components/PlaylistPlayer';
 
 const STORAGE_KEY = 'tv_player_display_id';
 
+function LiveClock({ showDate = true }) {
+  const [time, setTime] = useState(new Date());
+  useEffect(() => {
+    const t = setInterval(() => setTime(new Date()), 1000);
+    return () => clearInterval(t);
+  }, []);
+  return (
+    <>
+      <div style={{ fontSize: showDate ? 42 : 13, fontWeight: showDate ? 300 : 400, color: showDate ? '#e2e8f0' : '#475569', fontFamily: 'monospace', marginBottom: showDate ? 6 : 0 }}>
+        {time.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: true })}
+      </div>
+      {showDate && (
+        <div style={{ fontSize: 14, color: '#64748b', marginBottom: 28 }}>
+          {time.toLocaleDateString('en-US', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })}
+        </div>
+      )}
+    </>
+  );
+}
+
 export default function TVPlayer() {
   const { displayId: routeDisplayId } = useParams();
   const navigate = useNavigate();
@@ -36,16 +56,10 @@ export default function TVPlayer() {
   const [syncError, setSyncError] = useState('');
   const [adminDisconnected, setAdminDisconnected] = useState(false);
   const [loading, setLoading] = useState(Boolean(routeDisplayId || storedId));
-  const [time, setTime] = useState(new Date());
 
   const socketRef = useRef(null);
   const heartbeatRef = useRef(null);
   const wakeLockRef = useRef(null);
-
-  useEffect(() => {
-    const t = setInterval(() => setTime(new Date()), 1000);
-    return () => clearInterval(t);
-  }, []);
 
   useEffect(() => {
     if (routeDisplayId && routeDisplayId !== activeDisplayId) {
@@ -169,12 +183,9 @@ export default function TVPlayer() {
   // Step B: Once paired, sync assigned playlist and connect Socket.IO room for instant updates
   const applyPayload = useCallback((payload) => {
     if (!payload || payload.action === 'stop' || (payload.mediaId === null && (!payload.playlist || payload.playlist.length === 0))) {
-      setPlaybackState({
-        playlist: [],
-        broadcastId: null,
-        broadcastDbId: null,
-        loopPlaylist: true,
-        imageDuration: 10
+      setPlaybackState((prev) => {
+        if (prev.playlist.length === 0 && !prev.broadcastDbId) return prev;
+        return { playlist: [], broadcastId: null, broadcastDbId: null, loopPlaylist: true, imageDuration: 10 };
       });
       return;
     }
@@ -193,13 +204,25 @@ export default function TVPlayer() {
           }]
         : [];
 
-    setPlaybackState({
-      playlist: items,
-      broadcastId: payload.broadcastId || null,
-      broadcastDbId: payload.broadcastDbId || null,
-      loopPlaylist: payload.loopPlaylist !== undefined ? Boolean(payload.loopPlaylist) : true,
-      imageDuration: Number(payload.imageDuration) > 0 ? Number(payload.imageDuration) : 10
+    const nextLoop = payload.loopPlaylist !== undefined ? Boolean(payload.loopPlaylist) : true;
+    const nextImgDur = Number(payload.imageDuration) > 0 ? Number(payload.imageDuration) : 10;
+    const nextSig = `${payload.broadcastDbId || ''}:${nextLoop}:${nextImgDur}:${items.map((p) => `${p.mediaId}-${p.durationSeconds || ''}`).join(',')}`;
+
+    setPlaybackState((prev) => {
+      const prevSig = `${prev.broadcastDbId || ''}:${prev.loopPlaylist}:${prev.imageDuration}:${prev.playlist.map((p) => `${p.mediaId}-${p.durationSeconds || ''}`).join(',')}`;
+      if (prevSig === nextSig) return prev;
+      return {
+        playlist: items,
+        broadcastId: payload.broadcastId || null,
+        broadcastDbId: payload.broadcastDbId || null,
+        loopPlaylist: nextLoop,
+        imageDuration: nextImgDur
+      };
     });
+  }, []);
+
+  const handlePlaylistCompleted = useCallback(() => {
+    setPlaybackState((s) => ({ ...s, playlist: [] }));
   }, []);
 
   const syncAssignedPlaylist = useCallback(async (showSpinner = false) => {
@@ -454,8 +477,8 @@ export default function TVPlayer() {
           </button>
         </div>
 
-        <div style={{ position: 'absolute', bottom: 20, fontSize: 13, color: '#475569', fontFamily: 'monospace' }}>
-          {time.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: true })}
+        <div style={{ position: 'absolute', bottom: 20 }}>
+          <LiveClock showDate={false} />
         </div>
 
         <style>{`
@@ -521,12 +544,7 @@ export default function TVPlayer() {
             {displayInfo?.location || 'Campus Display'} · ID: <span style={{ fontFamily: 'monospace', color: '#3b82f6' }}>{activeDisplayId}</span>
           </p>
 
-          <div style={{ fontSize: 42, fontWeight: 300, color: '#e2e8f0', fontFamily: 'monospace', marginBottom: 6 }}>
-            {time.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: true })}
-          </div>
-          <div style={{ fontSize: 14, color: '#64748b', marginBottom: 28 }}>
-            {time.toLocaleDateString('en-US', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })}
-          </div>
+          <LiveClock showDate={true} />
 
           <button type="button" className="btn btn-secondary btn-sm" onClick={enterFullscreen}>
             <Maximize2 size={14} /> Launch Fullscreen
@@ -543,7 +561,7 @@ export default function TVPlayer() {
           loopPlaylist={playbackState.loopPlaylist}
           imageDuration={playbackState.imageDuration}
           onPlaybackAck={sendPlaybackAck}
-          onPlaylistCompleted={() => setPlaybackState((s) => ({ ...s, playlist: [] }))}
+          onPlaylistCompleted={handlePlaylistCompleted}
         />
       )}
 
