@@ -212,8 +212,15 @@ export default function DisplayPlayer() {
         <video
           key={content.filePath}
           src={getMediaUrl(content.filePath)}
-          autoPlay loop muted={false}
+          autoPlay
+          loop
+          muted
+          playsInline
+          preload="auto"
           style={{ width: '100%', height: '100%', objectFit: 'contain' }}
+          onCanPlay={(e) => {
+            e.currentTarget.play().catch(() => {});
+          }}
           onError={(e) => console.error('Video error:', e)}
         />
       )}
