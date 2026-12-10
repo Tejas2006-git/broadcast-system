@@ -9,6 +9,12 @@ const bcrypt = require('bcrypt');
 const db = require('./db');
 const { getLanAddresses, getPrimaryLanIp } = require('./utils/network');
 const { getDisplayPlaybackPayload } = require('./utils/playlistHelper');
+const {
+  UPLOADS_DIR,
+  CHUNKS_DIR,
+  getStorageCapabilities,
+  abortS3Multipart
+} = require('./utils/storage');
 
 // Ensure uploads folder exists
 const uploadsDir = path.join(__dirname, 'uploads');
@@ -112,11 +118,8 @@ app.use('/api/tv', tvRoutes);
 // Health check (reports both backend and real MySQL connection status)
 app.get('/api/health', async (req, res) => {
   const dbStatus = await db.testConnection();
-  const storageMode = (
-    process.env.CLOUDINARY_CLOUD_NAME &&
-    process.env.CLOUDINARY_API_KEY &&
-    process.env.CLOUDINARY_API_SECRET
-  ) ? 'cloudinary' : 'local';
+  const storageCaps = getStorageCapabilities();
+  const storageMode = storageCaps.storageMode;
 
   if (dbStatus.connected) {
     return res.json({
@@ -127,6 +130,8 @@ app.get('/api/health', async (req, res) => {
       backend: 'running',
       database: 'connected',
       storage: storageMode,
+      maxUploadMB: storageCaps.maxFileSizeMB,
+      chunkSizeMB: storageCaps.chunkSizeMB,
       dbHost: dbStatus.host,
       dbPort: dbStatus.port,
       dbName: dbStatus.database,
@@ -566,6 +571,27 @@ async function initDatabase() {
     `);
 
     await db.execute(`
+      CREATE TABLE IF NOT EXISTS upload_sessions (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        session_id VARCHAR(64) UNIQUE NOT NULL,
+        original_name VARCHAR(255) NOT NULL,
+        mime_type VARCHAR(100) NOT NULL,
+        file_size BIGINT NOT NULL,
+        total_chunks INT NOT NULL,
+        uploaded_parts LONGTEXT NULL,
+        storage_mode ENUM('railway-s3', 'cloudinary', 'local') NOT NULL DEFAULT 'local',
+        storage_key VARCHAR(500) NOT NULL,
+        s3_upload_id VARCHAR(255) NULL,
+        status ENUM('in_progress', 'completed', 'aborted') DEFAULT 'in_progress',
+        created_by INT NULL,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+      )
+    `);
+
+    await cleanupOrphanedUploads();
+
+    await db.execute(`
       CREATE TABLE IF NOT EXISTS broadcast_displays (
         id INT AUTO_INCREMENT PRIMARY KEY,
         broadcast_id INT NOT NULL,
@@ -674,10 +700,72 @@ setInterval(async () => {
   }
 }, 30000);
 
-// Production-safe global error handler
+// Clean up orphaned temporary chunks and leftover failed partial writes (never touches DB media files)
+async function cleanupOrphanedUploads() {
+  try {
+    // 1. Clean expired in_progress upload sessions (> 24h)
+    const [stale] = await db.execute(
+      "SELECT * FROM upload_sessions WHERE status = 'in_progress' AND created_at < DATE_SUB(NOW(), INTERVAL 24 HOUR)"
+    );
+    for (const sess of stale) {
+      if (sess.storage_mode === 'railway-s3' && sess.s3_upload_id) {
+        await abortS3Multipart(sess.storage_key, sess.s3_upload_id);
+      }
+      const chunkDir = path.join(CHUNKS_DIR, sess.session_id);
+      if (fs.existsSync(chunkDir)) {
+        fs.rmSync(chunkDir, { recursive: true, force: true });
+      }
+      await db.execute("UPDATE upload_sessions SET status = 'aborted' WHERE id = ?", [sess.id]);
+    }
+
+    // 2. Clean leftover partial multer files in /uploads that have no matching row in media table
+    if (fs.existsSync(UPLOADS_DIR)) {
+      const [mediaRows] = await db.execute('SELECT file_path FROM media');
+      const activeLocalFiles = new Set(
+        mediaRows
+          .map((r) => r.file_path || '')
+          .filter((p) => p.startsWith('/uploads/'))
+          .map((p) => p.replace(/^\/uploads\//, ''))
+      );
+      const entries = fs.readdirSync(UPLOADS_DIR);
+      for (const name of entries) {
+        if (name === '.gitkeep' || name === '.chunks') continue;
+        if (!activeLocalFiles.has(name) && name.startsWith('media-')) {
+          const full = path.join(UPLOADS_DIR, name);
+          try {
+            if (fs.statSync(full).isFile()) {
+              fs.unlinkSync(full);
+              console.log(`🧹 Removed orphaned partial upload: ${name}`);
+            }
+          } catch {
+            // ignore unlink errors
+          }
+        }
+      }
+    }
+  } catch (err) {
+    console.warn('Orphaned upload cleanup warning:', err.message);
+  }
+}
+
+// Production-safe global error handler (explicitly maps Multer and ENOSPC errors)
 app.use((err, req, res, next) => {
   console.error('Unhandled API error:', err.message);
   if (res.headersSent) return next(err);
+
+  if (err.code === 'LIMIT_FILE_SIZE') {
+    return res.status(413).json({
+      success: false,
+      message: 'File chunk or payload exceeds allowed request limit. Use chunked upload for large videos.'
+    });
+  }
+  if (err.code === 'ENOSPC') {
+    return res.status(507).json({
+      success: false,
+      message: 'Server disk storage is full (ENOSPC). Delete unused media or use cloud bucket storage.'
+    });
+  }
+
   const status = err.status || (err.message?.startsWith('CORS') ? 403 : 500);
   res.status(status).json({
     success: false,

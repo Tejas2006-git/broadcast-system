@@ -115,6 +115,24 @@ CREATE TABLE IF NOT EXISTS tv_pairing_codes (
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 
+-- Chunked / Resumable Upload Sessions table
+CREATE TABLE IF NOT EXISTS upload_sessions (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    session_id VARCHAR(64) UNIQUE NOT NULL,
+    original_name VARCHAR(255) NOT NULL,
+    mime_type VARCHAR(100) NOT NULL,
+    file_size BIGINT NOT NULL,
+    total_chunks INT NOT NULL,
+    uploaded_parts LONGTEXT NULL,
+    storage_mode ENUM('railway-s3', 'cloudinary', 'local') NOT NULL DEFAULT 'local',
+    storage_key VARCHAR(500) NOT NULL,
+    s3_upload_id VARCHAR(255) NULL,
+    status ENUM('in_progress', 'completed', 'aborted') DEFAULT 'in_progress',
+    created_by INT NULL,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+);
+
 -- =====================================================
 -- Initial Data Seeding
 -- =====================================================

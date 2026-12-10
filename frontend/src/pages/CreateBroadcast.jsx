@@ -7,6 +7,7 @@ import {
   Upload, ArrowUp, ArrowDown, Play, Repeat, Clock, GripVertical, Tv
 } from 'lucide-react';
 import { SOCKET_URL as API, getMediaUrl } from '../utils/api';
+import { fetchStorageCapabilities, uploadMediaWithProgress } from '../utils/uploader';
 import PlaylistPlayer from '../components/PlaylistPlayer';
 
 let socket = null;
@@ -83,6 +84,8 @@ export default function CreateBroadcast() {
   const [loading, setLoading] = useState(true);
   const [uploading, setUploading] = useState(false);
   const [uploadStatus, setUploadStatus] = useState('');
+  const [uploadPercent, setUploadPercent] = useState(0);
+  const [storageCaps, setStorageCaps] = useState({ maxFileSizeMB: 500, chunkSizeBytes: 6 * 1024 * 1024 });
   const [broadcasting, setBroadcasting] = useState(false);
   const [result, setResult] = useState(null);
   const [error, setError] = useState('');
@@ -135,6 +138,7 @@ export default function CreateBroadcast() {
       }
     };
     fetchData();
+    fetchStorageCapabilities().then(setStorageCaps);
 
     socket = io(API, { transports: ['websocket', 'polling'] });
     socket.emit('join-admin');
@@ -161,26 +165,42 @@ export default function CreateBroadcast() {
 
     setError('');
     setUploading(true);
-    setUploadStatus(`Uploading ${files.length} file(s)...`);
+    setUploadPercent(0);
+    setUploadStatus(`Preparing upload of ${files.length} file(s)...`);
 
+    const uploadedItems = [];
     try {
-      const formData = new FormData();
-      files.forEach((f) => formData.append('files', f));
-      const res = await axios.post('/api/media/upload-multiple', formData, {
-        headers: { 'Content-Type': 'multipart/form-data' }
-      });
+      for (let i = 0; i < files.length; i++) {
+        const file = files[i];
+        const res = await uploadMediaWithProgress({
+          file,
+          chunkSizeBytes: storageCaps.chunkSizeBytes || 6 * 1024 * 1024,
+          maxFileSizeMB: storageCaps.maxFileSizeMB || 500,
+          onProgress: (prog) => {
+            const overallPct = Math.round(((i + (prog.percent || 0) / 100) / files.length) * 100);
+            setUploadPercent(overallPct);
+            setUploadStatus(`[${i + 1}/${files.length}] ${file.name}: ${prog.message}`);
+          }
+        });
+        if (res.media) {
+          uploadedItems.push(res.media);
+        }
+      }
 
-      if (res.data?.success && Array.isArray(res.data.data)) {
-        const newlyUploaded = res.data.data;
-        setMedia((prev) => [...newlyUploaded, ...prev]);
-        setPlaylist((prev) => [...prev, ...newlyUploaded]);
-        setUploadStatus(`${newlyUploaded.length} file(s) uploaded and added to playlist`);
-        setTimeout(() => setUploadStatus(''), 3500);
-      } else {
-        setError(res.data?.message || 'Upload failed');
+      if (uploadedItems.length > 0) {
+        setMedia((prev) => [...uploadedItems, ...prev]);
+        setPlaylist((prev) => [...prev, ...uploadedItems]);
+        setUploadPercent(100);
+        setUploadStatus(`${uploadedItems.length} file(s) uploaded and added to playlist`);
+        setTimeout(() => { setUploadStatus(''); setUploadPercent(0); }, 3500);
       }
     } catch (err) {
-      setError(err.response?.data?.message || 'Failed to upload selected files');
+      if (uploadedItems.length > 0) {
+        setMedia((prev) => [...uploadedItems, ...prev]);
+        setPlaylist((prev) => [...prev, ...uploadedItems]);
+      }
+      setError(err.response?.data?.message || err.message || 'Failed to upload selected files');
+      setUploadStatus('');
     } finally {
       setUploading(false);
       if (fileInputRef.current) fileInputRef.current.value = '';
@@ -409,8 +429,16 @@ export default function CreateBroadcast() {
             </div>
 
             {uploadStatus && (
-              <div style={{ padding: '8px 12px', borderRadius: 8, background: 'rgba(16,185,129,0.1)', border: '1px solid rgba(16,185,129,0.3)', color: '#34d399', fontSize: 12, marginBottom: 12 }}>
-                {uploadStatus}
+              <div style={{ padding: '10px 12px', borderRadius: 8, background: 'rgba(16,185,129,0.1)', border: '1px solid rgba(16,185,129,0.3)', color: '#34d399', fontSize: 12, marginBottom: 12 }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: uploading ? 6 : 0 }}>
+                  <span>{uploadStatus}</span>
+                  {uploading && <span>{uploadPercent}%</span>}
+                </div>
+                {uploading && (
+                  <div style={{ width: '100%', height: 5, borderRadius: 999, background: '#1e293b', overflow: 'hidden' }}>
+                    <div style={{ width: `${uploadPercent}%`, height: '100%', background: 'linear-gradient(90deg, #3b82f6, #8b5cf6)', transition: 'width 0.2s ease' }} />
+                  </div>
+                )}
               </div>
             )}
 
