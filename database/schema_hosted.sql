@@ -51,11 +51,13 @@ CREATE TABLE IF NOT EXISTS broadcasts (
     id INT AUTO_INCREMENT PRIMARY KEY,
     broadcast_id VARCHAR(50) UNIQUE NOT NULL,
     title VARCHAR(200) NOT NULL,
-    broadcast_type ENUM('group', 'individual') DEFAULT 'group',
+    broadcast_type ENUM('group', 'individual', 'playlist') DEFAULT 'group',
     status ENUM('active', 'scheduled', 'completed', 'failed', 'stopped') DEFAULT 'scheduled',
     start_time TIMESTAMP NULL,
     end_time TIMESTAMP NULL,
     duration INT DEFAULT NULL,
+    loop_playlist BOOLEAN DEFAULT TRUE,
+    image_duration INT DEFAULT 10,
     priority ENUM('low', 'normal', 'high', 'urgent') DEFAULT 'normal',
     display_count INT DEFAULT 0,
     notes TEXT,
@@ -63,6 +65,18 @@ CREATE TABLE IF NOT EXISTS broadcasts (
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
     FOREIGN KEY (created_by) REFERENCES admins(id) ON DELETE SET NULL
+);
+
+CREATE TABLE IF NOT EXISTS broadcast_playlist_items (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    broadcast_id INT NOT NULL,
+    media_id INT NOT NULL,
+    sort_order INT NOT NULL DEFAULT 0,
+    duration_seconds INT NULL,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (broadcast_id) REFERENCES broadcasts(id) ON DELETE CASCADE,
+    FOREIGN KEY (media_id) REFERENCES media(id) ON DELETE CASCADE,
+    INDEX idx_broadcast_order (broadcast_id, sort_order)
 );
 
 CREATE TABLE IF NOT EXISTS broadcast_displays (
@@ -85,6 +99,7 @@ CREATE TABLE IF NOT EXISTS tv_pairing_codes (
     tv_name VARCHAR(100) NULL,
     location VARCHAR(200) NULL,
     display_id VARCHAR(20) NULL,
+    source ENUM('admin', 'tv') DEFAULT 'admin',
     status ENUM('pending', 'paired', 'expired') DEFAULT 'pending',
     expires_at TIMESTAMP NOT NULL,
     paired_at TIMESTAMP NULL,

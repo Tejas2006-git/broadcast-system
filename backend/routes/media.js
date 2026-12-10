@@ -137,49 +137,54 @@ router.get('/:id', authenticateToken, async (req, res) => {
   }
 });
 
-// POST /api/media/upload - Upload media file (Cloudinary in cloud mode, local /uploads fallback)
+// Persist a single multer uploaded file to Cloudinary (if configured) or /uploads and MySQL
+async function persistUploadedFile(file) {
+  const { originalname, filename, mimetype, size, path: diskPath } = file;
+  const fileType = getFileType(mimetype);
+
+  let storedFilename = filename;
+  let storedPath = `/uploads/${filename}`;
+
+  if (useCloudinary) {
+    const resourceType = fileType === 'pdf' ? 'raw' : 'auto';
+    const uploadResult = await cloudinary.uploader.upload(diskPath, {
+      folder: 'broadcast-system',
+      resource_type: resourceType,
+      use_filename: true
+    });
+    storedFilename = `cloudinary:${uploadResult.resource_type}:${uploadResult.public_id}`;
+    storedPath = uploadResult.secure_url;
+
+    if (fs.existsSync(diskPath)) {
+      fs.unlink(diskPath, () => {});
+    }
+  } else if (process.env.NODE_ENV === 'production') {
+    console.warn('⚠️  Uploading to local disk/volume because CLOUDINARY_* env vars are not set.');
+  }
+
+  const [result] = await db.execute(
+    'INSERT INTO media (filename, original_name, file_type, mime_type, file_size, file_path) VALUES (?, ?, ?, ?, ?, ?)',
+    [storedFilename, originalname, fileType, mimetype, size, storedPath]
+  );
+
+  const [newMedia] = await db.execute('SELECT * FROM media WHERE id = ?', [result.insertId]);
+  return newMedia[0];
+}
+
+// POST /api/media/upload - Upload single media file (Cloudinary in cloud mode, local /uploads fallback)
 router.post('/upload', authenticateToken, upload.single('file'), async (req, res) => {
   if (!req.file) {
     return res.status(400).json({ success: false, message: 'No file uploaded' });
   }
 
   try {
-    const { originalname, filename, mimetype, size, path: diskPath } = req.file;
-    const fileType = getFileType(mimetype);
-
-    let storedFilename = filename;
-    let storedPath = `/uploads/${filename}`;
-
-    if (useCloudinary) {
-      const resourceType = fileType === 'pdf' ? 'raw' : 'auto';
-      const uploadResult = await cloudinary.uploader.upload(diskPath, {
-        folder: 'broadcast-system',
-        resource_type: resourceType,
-        use_filename: true
-      });
-      storedFilename = `cloudinary:${uploadResult.resource_type}:${uploadResult.public_id}`;
-      storedPath = uploadResult.secure_url;
-
-      // Remove temporary local file after successful cloud upload
-      if (fs.existsSync(diskPath)) {
-        fs.unlink(diskPath, () => {});
-      }
-    } else if (process.env.NODE_ENV === 'production') {
-      console.warn('⚠️  Uploading to local ephemeral disk in production because CLOUDINARY_* env vars are not set.');
-    }
-
-    const [result] = await db.execute(
-      'INSERT INTO media (filename, original_name, file_type, mime_type, file_size, file_path) VALUES (?, ?, ?, ?, ?, ?)',
-      [storedFilename, originalname, fileType, mimetype, size, storedPath]
-    );
-
-    const [newMedia] = await db.execute('SELECT * FROM media WHERE id = ?', [result.insertId]);
+    const savedMedia = await persistUploadedFile(req.file);
     const io = req.app.get('io');
     if (io) io.to('admin-room').emit('stats-update-needed');
     res.status(201).json({
       success: true,
       message: 'File uploaded successfully',
-      data: newMedia[0]
+      data: savedMedia
     });
   } catch (error) {
     console.error('Upload error:', error);
@@ -187,6 +192,38 @@ router.post('/upload', authenticateToken, upload.single('file'), async (req, res
       fs.unlink(req.file.path, () => {});
     }
     res.status(500).json({ success: false, message: `Failed to save media: ${error.message}` });
+  }
+});
+
+// POST /api/media/upload-multiple - Upload multiple media files in sequence without overwriting
+router.post('/upload-multiple', authenticateToken, upload.array('files', 25), async (req, res) => {
+  const files = req.files || [];
+  if (files.length === 0) {
+    return res.status(400).json({ success: false, message: 'No files uploaded' });
+  }
+
+  const uploaded = [];
+  try {
+    for (const file of files) {
+      const saved = await persistUploadedFile(file);
+      uploaded.push(saved);
+    }
+    const io = req.app.get('io');
+    if (io) io.to('admin-room').emit('stats-update-needed');
+    res.status(201).json({
+      success: true,
+      message: `${uploaded.length} file(s) uploaded successfully`,
+      count: uploaded.length,
+      data: uploaded
+    });
+  } catch (error) {
+    console.error('Multiple upload error:', error);
+    for (const file of files) {
+      if (file?.path && fs.existsSync(file.path)) {
+        fs.unlink(file.path, () => {});
+      }
+    }
+    res.status(500).json({ success: false, message: `Failed to upload multiple files: ${error.message}` });
   }
 });
 

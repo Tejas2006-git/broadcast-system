@@ -13,6 +13,7 @@ import DisplayPlayer from './pages/DisplayPlayer';
 import ConnectTV from './pages/ConnectTV';
 import ConnectedTVs from './pages/ConnectedTVs';
 import TVReceiver from './pages/TVReceiver';
+import TVPlayer from './pages/TVPlayer';
 
 function ProtectedRoute({ children }) {
   const { user, loading } = useAuth();
@@ -37,6 +38,8 @@ function AppRoutes() {
       <Route path="/display/:displayId" element={<DisplayPlayer />} />
       <Route path="/tv" element={<TVReceiver />} />
       <Route path="/tv/:displayId" element={<TVReceiver />} />
+      <Route path="/tv-player" element={<TVPlayer />} />
+      <Route path="/tv-player/:displayId" element={<TVPlayer />} />
       <Route path="/" element={
         <ProtectedRoute>
           <Layout />

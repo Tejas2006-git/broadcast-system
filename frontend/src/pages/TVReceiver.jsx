@@ -2,49 +2,9 @@ import React, { useEffect, useState, useRef, useCallback } from 'react';
 import { useParams, useSearchParams, useNavigate } from 'react-router-dom';
 import axios from 'axios';
 import { io } from 'socket.io-client';
-import { Tv, Wifi, WifiOff, AlertCircle, RotateCcw, Volume2, VolumeX } from 'lucide-react';
-import { SOCKET_URL, getMediaUrl } from '../utils/api';
-
-function AnnouncementDisplay({ filePath, mediaName, onLoaded, onError }) {
-  const [data, setData] = useState(null);
-
-  useEffect(() => {
-    if (filePath) {
-      fetch(getMediaUrl(filePath))
-        .then((r) => {
-          if (!r.ok) throw new Error(`HTTP ${r.status}`);
-          return r.json();
-        })
-        .then((d) => {
-          setData(d);
-          onLoaded?.();
-        })
-        .catch((err) => {
-          setData({ title: mediaName, content: 'Announcement content unavailable' });
-          onError?.(err?.message || 'Failed to load announcement');
-        });
-    }
-  }, [filePath, mediaName, onLoaded, onError]);
-
-  return (
-    <div style={{
-      width: '100%', height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center',
-      padding: 64, background: 'linear-gradient(135deg, #060a15, #0f172a)'
-    }}>
-      <div style={{ textAlign: 'center', maxWidth: 1000, animation: 'fadeInUp 0.5s ease-out' }}>
-        <div style={{ fontSize: 20, color: '#3b82f6', fontWeight: 700, letterSpacing: '0.18em', textTransform: 'uppercase', marginBottom: 28 }}>
-          📢 Campus Announcement
-        </div>
-        <h1 style={{ fontSize: 'clamp(32px, 5vw, 60px)', fontWeight: 800, color: '#fff', marginBottom: 28, lineHeight: 1.18 }}>
-          {data?.title || mediaName}
-        </h1>
-        <p style={{ fontSize: 'clamp(18px, 2.4vw, 30px)', color: '#cbd5e1', lineHeight: 1.6, fontWeight: 300, whiteSpace: 'pre-wrap' }}>
-          {data?.content || ''}
-        </p>
-      </div>
-    </div>
-  );
-}
+import { Tv, Wifi, WifiOff, AlertCircle, RotateCcw } from 'lucide-react';
+import { SOCKET_URL } from '../utils/api';
+import PlaylistPlayer from '../components/PlaylistPlayer';
 
 export default function TVReceiver() {
   const { displayId: routeDisplayId } = useParams();
@@ -64,9 +24,13 @@ export default function TVReceiver() {
 
   // Receiver state
   const [displayInfo, setDisplayInfo] = useState(null);
-  const [content, setContent] = useState(null);
-  const [mediaError, setMediaError] = useState('');
-  const [muted, setMuted] = useState(true);
+  const [playbackState, setPlaybackState] = useState({
+    playlist: [],
+    broadcastId: null,
+    broadcastDbId: null,
+    loopPlaylist: true,
+    imageDuration: 10
+  });
   const [connected, setConnected] = useState(false);
   const [adminDisconnected, setAdminDisconnected] = useState(false);
   const [loading, setLoading] = useState(Boolean(routeDisplayId || storedId));
@@ -98,6 +62,41 @@ export default function TVReceiver() {
     });
   }, [activeDisplayId]);
 
+  const applyPayload = useCallback((payload) => {
+    if (!payload || payload.action === 'stop' || (payload.mediaId === null && (!payload.playlist || payload.playlist.length === 0))) {
+      setPlaybackState({
+        playlist: [],
+        broadcastId: null,
+        broadcastDbId: null,
+        loopPlaylist: true,
+        imageDuration: 10
+      });
+      return;
+    }
+
+    const items = Array.isArray(payload.playlist) && payload.playlist.length > 0
+      ? payload.playlist
+      : payload.filePath
+        ? [{
+            index: 0,
+            mediaId: payload.mediaId,
+            mediaName: payload.mediaName || payload.media_name,
+            fileType: payload.fileType,
+            filePath: payload.filePath,
+            mimeType: payload.mimeType,
+            durationSeconds: null
+          }]
+        : [];
+
+    setPlaybackState({
+      playlist: items,
+      broadcastId: payload.broadcastId || null,
+      broadcastDbId: payload.broadcastDbId || null,
+      loopPlaylist: payload.loopPlaylist !== undefined ? Boolean(payload.loopPlaylist) : true,
+      imageDuration: Number(payload.imageDuration) > 0 ? Number(payload.imageDuration) : 10
+    });
+  }, []);
+
   const syncAssignedContent = useCallback(async (showSpinner = false) => {
     if (!activeDisplayId) {
       setLoading(false);
@@ -110,31 +109,27 @@ export default function TVReceiver() {
         const d = res.data.data;
         setDisplayInfo(d);
         setAdminDisconnected(d.is_active === 0 || d.is_active === false);
-        if (d.current_content_id && d.file_path) {
-          setMediaError('');
-          setContent((prev) => {
-            if (
-              prev &&
-              prev.mediaId === d.current_content_id &&
-              prev.filePath === d.file_path &&
-              prev.broadcastDbId === d.current_broadcast_id
-            ) {
-              return prev;
-            }
-            return {
-              mediaId: d.current_content_id,
-              fileType: d.file_type,
-              filePath: d.file_path,
-              mimeType: d.mime_type,
-              mediaName: d.content_name,
-              broadcastId: d.current_broadcast_code || null,
-              broadcastDbId: d.current_broadcast_id || null
-            };
-          });
-        } else {
-          setContent(null);
-          setMediaError('');
-        }
+        const playlist = Array.isArray(d.playlist) && d.playlist.length > 0
+          ? d.playlist
+          : d.current_content_id && d.file_path
+            ? [{
+                index: 0,
+                mediaId: d.current_content_id,
+                mediaName: d.content_name,
+                fileType: d.file_type,
+                filePath: d.file_path,
+                mimeType: d.mime_type,
+                durationSeconds: null
+              }]
+            : [];
+
+        applyPayload({
+          playlist,
+          broadcastId: d.current_broadcast_code || null,
+          broadcastDbId: d.current_broadcast_id || null,
+          loopPlaylist: d.loopPlaylist,
+          imageDuration: d.imageDuration
+        });
       }
     } catch (err) {
       if (err.response?.status === 404 && !routeDisplayId) {
@@ -144,7 +139,7 @@ export default function TVReceiver() {
     } finally {
       if (showSpinner) setLoading(false);
     }
-  }, [activeDisplayId, routeDisplayId]);
+  }, [activeDisplayId, routeDisplayId, applyPayload]);
 
   const handlePairSubmit = async (e) => {
     e.preventDefault();
@@ -232,26 +227,13 @@ export default function TVReceiver() {
     socket.on('content-update', (data) => {
       if (data.displayId === activeDisplayId || !data.displayId) {
         setAdminDisconnected(false);
-        setMediaError('');
-        if (data.action === 'stop' || data.mediaId === null) {
-          setContent(null);
-        } else {
-          setContent({
-            mediaId: data.mediaId,
-            fileType: data.fileType,
-            filePath: data.filePath,
-            mimeType: data.mimeType,
-            mediaName: data.mediaName || data.media_name,
-            broadcastId: data.broadcastId || null,
-            broadcastDbId: data.broadcastDbId || null
-          });
-        }
+        applyPayload(data);
       }
     });
 
     socket.on('tv-disconnected', () => {
       setAdminDisconnected(true);
-      setContent(null);
+      applyPayload({ action: 'stop' });
     });
 
     socket.on('tv-reconnect', () => {
@@ -268,14 +250,13 @@ export default function TVReceiver() {
         displayId: activeDisplayId
       }).catch(() => {});
     };
-  }, [activeDisplayId, syncAssignedContent]);
+  }, [activeDisplayId, applyPayload, syncAssignedContent]);
 
   const handleUnpair = () => {
     localStorage.removeItem('tv_display_id');
     setActiveDisplayId('');
     setDisplayInfo(null);
-    setContent(null);
-    setMediaError('');
+    applyPayload({ action: 'stop' });
     navigate('/tv', { replace: true });
   };
 
@@ -410,7 +391,7 @@ export default function TVReceiver() {
       )}
 
       {/* Standby / Waiting for Broadcast */}
-      {!loading && !adminDisconnected && !content && (
+      {!loading && !adminDisconnected && playbackState.playlist.length === 0 && (
         <div style={{
           width: '100%', height: '100%', display: 'flex', flexDirection: 'column',
           alignItems: 'center', justifyContent: 'center', padding: 48,
@@ -444,89 +425,17 @@ export default function TVReceiver() {
         </div>
       )}
 
-      {/* Media Load Error Overlay */}
-      {!loading && !adminDisconnected && content && mediaError && (
-        <div style={{ textAlign: 'center', padding: 32, maxWidth: 520 }}>
-          <AlertCircle size={48} color="#ef4444" style={{ margin: '0 auto 14px' }} />
-          <h3 style={{ color: '#fff', fontSize: 20, fontWeight: 700, marginBottom: 8 }}>Media Playback Failed</h3>
-          <p style={{ color: '#94a3b8', fontSize: 13, marginBottom: 16 }}>{mediaError}</p>
-          <button
-            type="button"
-            className="btn btn-primary btn-sm"
-            onClick={() => { setMediaError(''); syncAssignedContent(false); }}
-          >
-            Retry Media
-          </button>
-        </div>
-      )}
-
-      {/* IMAGE Broadcast */}
-      {!loading && !adminDisconnected && content && !mediaError && content.fileType === 'image' && (
-        <img
-          key={content.filePath}
-          src={getMediaUrl(content.filePath)}
-          alt={content.mediaName}
-          style={{ width: '100%', height: '100%', objectFit: 'contain' }}
-          onLoad={() => sendPlaybackAck(content, 'playing')}
-          onError={() => {
-            const msg = `Image failed to load (${getMediaUrl(content.filePath)})`;
-            setMediaError(msg);
-            sendPlaybackAck(content, 'failed', msg);
-          }}
-        />
-      )}
-
-      {/* VIDEO Broadcast (muted by default so mobile Chrome/Safari allow autoplay immediately) */}
-      {!loading && !adminDisconnected && content && !mediaError && content.fileType === 'video' && (
-        <>
-          <video
-            key={content.filePath}
-            src={getMediaUrl(content.filePath)}
-            autoPlay
-            loop
-            muted={muted}
-            playsInline
-            style={{ width: '100%', height: '100%', objectFit: 'contain' }}
-            onPlaying={() => sendPlaybackAck(content, 'playing')}
-            onError={() => {
-              const msg = `Video failed to load (${getMediaUrl(content.filePath)})`;
-              setMediaError(msg);
-              sendPlaybackAck(content, 'failed', msg);
-            }}
-          />
-          <button
-            type="button"
-            onClick={() => setMuted((m) => !m)}
-            style={{
-              position: 'absolute', bottom: 14, left: 14,
-              display: 'flex', alignItems: 'center', gap: 6,
-              padding: '6px 10px', borderRadius: 8, border: '1px solid rgba(255,255,255,0.15)',
-              background: 'rgba(0,0,0,0.6)', color: '#e2e8f0', fontSize: 11, cursor: 'pointer'
-            }}
-          >
-            {muted ? <VolumeX size={13} /> : <Volume2 size={13} />}
-            {muted ? 'Tap to Unmute' : 'Sound On'}
-          </button>
-        </>
-      )}
-
-      {/* PDF Broadcast */}
-      {!loading && !adminDisconnected && content && !mediaError && content.fileType === 'pdf' && (
-        <iframe
-          src={getMediaUrl(content.filePath)}
-          style={{ width: '100%', height: '100%', border: 'none' }}
-          title={content.mediaName}
-          onLoad={() => sendPlaybackAck(content, 'playing')}
-        />
-      )}
-
-      {/* ANNOUNCEMENT Broadcast */}
-      {!loading && !adminDisconnected && content && !mediaError && content.fileType === 'announcement' && (
-        <AnnouncementDisplay
-          filePath={content.filePath}
-          mediaName={content.mediaName}
-          onLoaded={() => sendPlaybackAck(content, 'playing')}
-          onError={(err) => sendPlaybackAck(content, 'failed', err)}
+      {/* Active Playlist / Media Playback */}
+      {!loading && !adminDisconnected && playbackState.playlist.length > 0 && (
+        <PlaylistPlayer
+          activeDisplayId={activeDisplayId}
+          playlist={playbackState.playlist}
+          broadcastId={playbackState.broadcastId}
+          broadcastDbId={playbackState.broadcastDbId}
+          loopPlaylist={playbackState.loopPlaylist}
+          imageDuration={playbackState.imageDuration}
+          onPlaybackAck={sendPlaybackAck}
+          onPlaylistCompleted={() => applyPayload({ action: 'stop' })}
         />
       )}
 

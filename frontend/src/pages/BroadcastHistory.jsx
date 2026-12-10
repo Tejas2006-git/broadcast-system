@@ -51,6 +51,25 @@ function DetailModal({ broadcastId, onClose }) {
               ))}
             </div>
 
+            {data.playlistItems && data.playlistItems.length > 0 && (
+              <div style={{ marginBottom: 20 }}>
+                <h4 style={{ fontSize: 14, fontWeight: 600, marginBottom: 10, color: '#8b5cf6' }}>
+                  Ordered Playlist ({data.playlistItems.length} items · {data.loop_playlist ? 'Looping Enabled' : 'Play Once'})
+                </h4>
+                <div style={{ display: 'grid', gap: 6 }}>
+                  {data.playlistItems.map((item, idx) => (
+                    <div key={item.id || idx} style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '8px 12px', background: 'var(--bg-secondary)', borderRadius: 8 }}>
+                      <span style={{ fontSize: 11, fontWeight: 700, color: '#8b5cf6', fontFamily: 'monospace', minWidth: 24 }}>#{idx + 1}</span>
+                      <span style={{ fontSize: 13, color: 'var(--text-primary)', flex: 1 }}>{item.media_name}</span>
+                      <span style={{ fontSize: 11, color: 'var(--text-muted)', textTransform: 'capitalize' }}>
+                        {item.file_type}{item.file_type !== 'video' ? ` · ${item.duration_seconds || data.image_duration || 10}s` : ''}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
             {data.assignments && data.assignments.length > 0 && (
               <>
                 <h4 style={{ fontSize: 14, fontWeight: 600, marginBottom: 12, color: '#3b82f6' }}>

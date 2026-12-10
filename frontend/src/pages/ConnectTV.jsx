@@ -38,6 +38,13 @@ export default function ConnectTV() {
   const [pairedTV, setPairedTV] = useState(null);
   const [error, setError] = useState('');
 
+  // Admin-claims-TV-6-digit-code state (/tv-player pairing)
+  const [tvCodeInput, setTvCodeInput] = useState('');
+  const [claimName, setClaimName] = useState('');
+  const [claimLocation, setClaimLocation] = useState('');
+  const [claiming, setClaiming] = useState(false);
+  const [claimError, setClaimError] = useState('');
+
   const browserOrigin = typeof window !== 'undefined' ? window.location.origin : 'http://localhost:5173';
 
   const updateQrFromUrl = useCallback(async (url) => {
@@ -135,7 +142,33 @@ export default function ConnectTV() {
     setTimeout(() => setCopiedField(''), 2000);
   };
 
+  const handleClaimTvCode = async (e) => {
+    e.preventDefault();
+    setClaimError('');
+    setClaiming(true);
+    try {
+      const res = await axios.post('/api/tv/pair/claim', {
+        code: tvCodeInput.trim(),
+        tvName: claimName.trim() || undefined,
+        location: claimLocation.trim() || undefined
+      });
+      if (res.data?.success && res.data.data) {
+        setPairedTV(res.data.data);
+        setTvCodeInput('');
+        setClaimName('');
+        setClaimLocation('');
+      } else {
+        setClaimError(res.data?.message || 'Failed to pair TV code');
+      }
+    } catch (err) {
+      setClaimError(err.response?.data?.message || 'Invalid or expired pairing code');
+    } finally {
+      setClaiming(false);
+    }
+  };
+
   const { receiverBaseUrl, receiverUrl } = buildLanUrls(lanIp, pairingData?.code, browserOrigin);
+  const tvPlayerBaseUrl = receiverBaseUrl.replace(/\/tv$/, '/tv-player');
   const isLocalhostOnly = receiverUrl.includes('localhost') || receiverUrl.includes('127.0.0.1');
 
   return (
@@ -211,6 +244,83 @@ export default function ConnectTV() {
           </div>
         </div>
       )}
+
+      {/* Pair TV Player via 6-Digit Code Shown on Smart TV (/tv-player) */}
+      <div className="card" style={{
+        marginBottom: 24,
+        background: 'linear-gradient(135deg, rgba(59,130,246,0.08), rgba(139,92,246,0.06))',
+        border: '1px solid rgba(59,130,246,0.3)'
+      }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: 16, marginBottom: 16 }}>
+          <div>
+            <h3 style={{ fontSize: 17, fontWeight: 700, display: 'flex', alignItems: 'center', gap: 8 }}>
+              <Tv size={18} color="#3b82f6" />
+              Pair TV Digital Signage Player (Enter 6-Digit TV Code)
+            </h3>
+            <p style={{ fontSize: 13, color: 'var(--text-secondary)', marginTop: 4 }}>
+              Open <code style={{ color: '#3b82f6' }}>{tvPlayerBaseUrl}</code> on your Smart TV, then enter the 6-digit code displayed on the TV screen below.
+            </p>
+          </div>
+          <a
+            href={tvPlayerBaseUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="btn btn-secondary btn-sm"
+            style={{ textDecoration: 'none' }}
+          >
+            Open /tv-player <ExternalLink size={14} />
+          </a>
+        </div>
+
+        {claimError && (
+          <div style={{
+            padding: '10px 14px', borderRadius: 8, marginBottom: 14,
+            background: 'rgba(239,68,68,0.12)', border: '1px solid rgba(239,68,68,0.35)',
+            color: '#f87171', fontSize: 13
+          }}>
+            {claimError}
+          </div>
+        )}
+
+        <form onSubmit={handleClaimTvCode} style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 12, alignItems: 'end' }}>
+          <div>
+            <label style={{ fontSize: 12 }}>6-Digit TV Code *</label>
+            <input
+              className="input"
+              type="text"
+              maxLength={12}
+              placeholder="e.g. 482915"
+              value={tvCodeInput}
+              onChange={(e) => setTvCodeInput(e.target.value.toUpperCase())}
+              style={{ fontFamily: 'monospace', fontSize: 18, fontWeight: 700, letterSpacing: '0.15em', textAlign: 'center' }}
+              required
+            />
+          </div>
+          <div>
+            <label style={{ fontSize: 12 }}>TV Name (Optional)</label>
+            <input
+              className="input"
+              type="text"
+              placeholder="e.g. Main Auditorium TV"
+              value={claimName}
+              onChange={(e) => setClaimName(e.target.value)}
+            />
+          </div>
+          <div>
+            <label style={{ fontSize: 12 }}>Location (Optional)</label>
+            <input
+              className="input"
+              type="text"
+              placeholder="e.g. Ground Floor Block A"
+              value={claimLocation}
+              onChange={(e) => setClaimLocation(e.target.value)}
+            />
+          </div>
+          <button type="submit" className="btn btn-primary" style={{ height: 42, justifyContent: 'center' }} disabled={claiming}>
+            {claiming ? 'Connecting TV...' : 'Connect 6-Digit TV'}
+          </button>
+        </form>
+      </div>
 
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(340px, 1fr))', gap: 24 }}>
         {/* Left Card: Pairing Code + QR Code */}

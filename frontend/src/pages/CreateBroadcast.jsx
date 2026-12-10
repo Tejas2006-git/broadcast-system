@@ -1,12 +1,14 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useState, useRef } from 'react';
 import axios from 'axios';
 import { io } from 'socket.io-client';
 import {
   Radio, CheckSquare, Square, Image, Film, FileText,
-  ChevronRight, ChevronLeft, Zap, Users, User, X, AlertCircle, CheckCircle
+  ChevronRight, ChevronLeft, Zap, Users, User, X, AlertCircle, CheckCircle,
+  Upload, ArrowUp, ArrowDown, Play, Repeat, Clock, GripVertical, Tv
 } from 'lucide-react';
+import { SOCKET_URL as API, getMediaUrl } from '../utils/api';
+import PlaylistPlayer from '../components/PlaylistPlayer';
 
-import { SOCKET_URL as API, getMediaUrl, getDisplayPlayerUrl } from '../utils/api';
 let socket = null;
 
 function StepIndicator({ step, current }) {
@@ -28,23 +30,83 @@ function StepIndicator({ step, current }) {
   );
 }
 
+function PlaylistPreviewModal({ playlist, loopPlaylist, imageDuration, onClose }) {
+  if (!playlist || playlist.length === 0) return null;
+  const previewItems = playlist.map((item, idx) => ({
+    index: idx,
+    mediaId: item.id,
+    mediaName: item.original_name,
+    fileType: item.file_type,
+    filePath: item.file_path,
+    mimeType: item.mime_type,
+    durationSeconds: item.file_type !== 'video' ? imageDuration : null
+  }));
+
+  return (
+    <div className="modal-overlay" onClick={(e) => e.target === e.currentTarget && onClose()}>
+      <div className="modal" style={{ maxWidth: 820, width: '95%' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
+          <div>
+            <h3 style={{ fontSize: 17, fontWeight: 700, margin: 0 }}>Playlist Playback Preview</h3>
+            <p style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 2 }}>
+              {previewItems.length} item(s) · {loopPlaylist ? 'Looping enabled' : 'Play once'} · Images: {imageDuration}s each
+            </p>
+          </div>
+          <button onClick={onClose} style={{ background: 'none', border: 'none', color: 'var(--text-muted)', cursor: 'pointer' }}>
+            <X size={20} />
+          </button>
+        </div>
+
+        <div style={{ height: 420, background: '#000', borderRadius: 12, overflow: 'hidden', border: '1px solid var(--border)' }}>
+          <PlaylistPlayer
+            activeDisplayId="admin-preview"
+            playlist={previewItems}
+            broadcastId="preview"
+            broadcastDbId="preview"
+            loopPlaylist={loopPlaylist}
+            imageDuration={imageDuration}
+          />
+        </div>
+
+        <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 14 }}>
+          <button className="btn btn-secondary btn-sm" onClick={onClose}>Close Preview</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export default function CreateBroadcast() {
   const [step, setStep] = useState(1);
   const [media, setMedia] = useState([]);
   const [displays, setDisplays] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [uploading, setUploading] = useState(false);
+  const [uploadStatus, setUploadStatus] = useState('');
   const [broadcasting, setBroadcasting] = useState(false);
   const [result, setResult] = useState(null);
   const [error, setError] = useState('');
+  const [showPreview, setShowPreview] = useState(false);
+  const [mediaFilter, setMediaFilter] = useState('all');
 
-  // Form state
-  const [selectedMedia, setSelectedMedia] = useState(null);
+  // Playlist + target state
+  const [playlist, setPlaylist] = useState([]);
+  const [dragIndex, setDragIndex] = useState(null);
   const [selectedDisplays, setSelectedDisplays] = useState([]);
   const [broadcastType, setBroadcastType] = useState('group');
   const [individualAssignments, setIndividualAssignments] = useState({});
   const [config, setConfig] = useState({
-    title: '', startTime: '', endTime: '', duration: '', priority: 'normal', notes: ''
+    title: '',
+    startTime: '',
+    endTime: '',
+    duration: '',
+    imageDuration: 10,
+    loopPlaylist: true,
+    priority: 'normal',
+    notes: ''
   });
+
+  const fileInputRef = useRef(null);
 
   useEffect(() => {
     const fetchData = async () => {
@@ -66,9 +128,11 @@ export default function CreateBroadcast() {
           });
           setDisplays(sorted);
         }
-      } catch (err) {
+      } catch {
         setError('Failed to load data. Please check if the server is running.');
-      } finally { setLoading(false); }
+      } finally {
+        setLoading(false);
+      }
     };
     fetchData();
 
@@ -91,13 +155,76 @@ export default function CreateBroadcast() {
     return () => { if (socket) socket.disconnect(); };
   }, []);
 
+  const handleMultiUpload = async (fileList) => {
+    const files = Array.from(fileList || []);
+    if (files.length === 0) return;
+
+    setError('');
+    setUploading(true);
+    setUploadStatus(`Uploading ${files.length} file(s)...`);
+
+    try {
+      const formData = new FormData();
+      files.forEach((f) => formData.append('files', f));
+      const res = await axios.post('/api/media/upload-multiple', formData, {
+        headers: { 'Content-Type': 'multipart/form-data' }
+      });
+
+      if (res.data?.success && Array.isArray(res.data.data)) {
+        const newlyUploaded = res.data.data;
+        setMedia((prev) => [...newlyUploaded, ...prev]);
+        setPlaylist((prev) => [...prev, ...newlyUploaded]);
+        setUploadStatus(`${newlyUploaded.length} file(s) uploaded and added to playlist`);
+        setTimeout(() => setUploadStatus(''), 3500);
+      } else {
+        setError(res.data?.message || 'Upload failed');
+      }
+    } catch (err) {
+      setError(err.response?.data?.message || 'Failed to upload selected files');
+    } finally {
+      setUploading(false);
+      if (fileInputRef.current) fileInputRef.current.value = '';
+    }
+  };
+
+  const togglePlaylistItem = (item) => {
+    setPlaylist((prev) => {
+      const exists = prev.some((p) => p.id === item.id);
+      if (exists) return prev.filter((p) => p.id !== item.id);
+      return [...prev, item];
+    });
+  };
+
+  const appendPlaylistItem = (item, e) => {
+    e.stopPropagation();
+    setPlaylist((prev) => [...prev, item]);
+  };
+
+  const removePlaylistAt = (index) => {
+    setPlaylist((prev) => prev.filter((_, idx) => idx !== index));
+  };
+
+  const movePlaylistItem = (fromIdx, toIdx) => {
+    if (toIdx < 0 || toIdx >= playlist.length || fromIdx === toIdx) return;
+    setPlaylist((prev) => {
+      const copy = [...prev];
+      const [moved] = copy.splice(fromIdx, 1);
+      copy.splice(toIdx, 0, moved);
+      return copy;
+    });
+  };
+
   const toggleDisplay = (d) => {
-    setSelectedDisplays(prev =>
-      prev.find(x => x.id === d.id) ? prev.filter(x => x.id !== d.id) : [...prev, d]
+    setSelectedDisplays((prev) =>
+      prev.find((x) => x.id === d.id) ? prev.filter((x) => x.id !== d.id) : [...prev, d]
     );
   };
 
   const selectAll = () => setSelectedDisplays([...displays]);
+  const selectOnlineTvs = () => {
+    const online = displays.filter((d) => d.status === 'online');
+    setSelectedDisplays(online.length > 0 ? online : displays.filter((d) => d.display_id?.startsWith('TV')));
+  };
   const clearAll = () => setSelectedDisplays([]);
 
   const getMediaIcon = (type) => {
@@ -107,13 +234,13 @@ export default function CreateBroadcast() {
   };
 
   const canProceed = () => {
-    if (step === 1) return !!selectedMedia;
+    if (step === 1) return playlist.length > 0;
     if (step === 2) return selectedDisplays.length > 0;
     if (step === 3) {
       if (broadcastType === 'individual') {
-        return selectedDisplays.every(d => individualAssignments[d.id]);
+        return selectedDisplays.every((d) => individualAssignments[d.id]);
       }
-      return true;
+      return playlist.length > 0;
     }
     if (step === 4) return config.title.trim() !== '';
     return true;
@@ -123,28 +250,39 @@ export default function CreateBroadcast() {
     setError('');
     setBroadcasting(true);
     try {
-      let payload = {
-        title: config.title,
-        broadcast_type: broadcastType,
+      const effectiveType = broadcastType === 'individual'
+        ? 'individual'
+        : playlist.length > 1
+          ? 'playlist'
+          : 'group';
+
+      const payload = {
+        title: config.title.trim(),
+        broadcast_type: effectiveType,
         start_time: config.startTime ? new Date(config.startTime).toISOString() : null,
         end_time: config.endTime ? new Date(config.endTime).toISOString() : null,
         duration: config.duration || null,
+        loopPlaylist: config.loopPlaylist,
+        imageDuration: Number(config.imageDuration) || 10,
         priority: config.priority,
         notes: config.notes
       };
 
-      if (broadcastType === 'group') {
-        payload.mediaId = selectedMedia.id;
-        payload.displayIds = selectedDisplays.map(d => d.display_id);
-      } else {
-        payload.assignments = selectedDisplays.map(d => ({
+      if (effectiveType === 'individual') {
+        payload.assignments = selectedDisplays.map((d) => ({
           displayId: d.display_id,
           mediaId: individualAssignments[d.id].id
         }));
+      } else {
+        payload.mediaId = playlist[0].id;
+        payload.playlistItems = playlist.map((item) => ({
+          mediaId: item.id,
+          durationSeconds: item.file_type !== 'video' ? (Number(config.imageDuration) || 10) : null
+        }));
+        payload.displayIds = selectedDisplays.map((d) => d.display_id);
       }
 
       const res = await axios.post('/api/broadcasts', payload);
-
       if (res.data.success) {
         setResult(res.data.data);
         setStep(5);
@@ -153,39 +291,61 @@ export default function CreateBroadcast() {
       }
     } catch (err) {
       setError(err.response?.data?.message || 'Failed to start broadcast. Please check server connection.');
-    } finally { setBroadcasting(false); }
+    } finally {
+      setBroadcasting(false);
+    }
   };
 
   const reset = () => {
-    setStep(1); setSelectedMedia(null); setSelectedDisplays([]);
-    setBroadcastType('group'); setIndividualAssignments({});
-    setConfig({ title: '', startTime: '', endTime: '', duration: '', priority: 'normal', notes: '' });
-    setResult(null); setError('');
+    setStep(1);
+    setPlaylist([]);
+    setSelectedDisplays([]);
+    setBroadcastType('group');
+    setIndividualAssignments({});
+    setConfig({
+      title: '', startTime: '', endTime: '', duration: '',
+      imageDuration: 10, loopPlaylist: true, priority: 'normal', notes: ''
+    });
+    setResult(null);
+    setError('');
   };
 
-  if (loading) return (
-    <div style={{ padding: 32, display: 'flex', alignItems: 'center', justifyContent: 'center', minHeight: '60vh' }}>
-      <div style={{ textAlign: 'center' }}>
-        <div style={{ width: 48, height: 48, border: '3px solid #3b82f6', borderTopColor: 'transparent', borderRadius: '50%', animation: 'spin 0.8s linear infinite', margin: '0 auto 16px' }} />
-        <p style={{ color: 'var(--text-muted)' }}>Loading broadcast manager...</p>
+  if (loading) {
+    return (
+      <div style={{ padding: 32, display: 'flex', alignItems: 'center', justifyContent: 'center', minHeight: '60vh' }}>
+        <div style={{ textAlign: 'center' }}>
+          <div style={{ width: 48, height: 48, border: '3px solid #3b82f6', borderTopColor: 'transparent', borderRadius: '50%', animation: 'spin 0.8s linear infinite', margin: '0 auto 16px' }} />
+          <p style={{ color: 'var(--text-muted)' }}>Loading broadcast manager...</p>
+        </div>
       </div>
-    </div>
-  );
+    );
+  }
 
-  const steps = ['Select Media', 'Select Displays', 'Broadcast Type', 'Configure', 'Launch'];
+  const steps = ['Select Media / Playlist', 'Select Target TVs', 'Broadcast Mode', 'Configure', 'Publish'];
+  const filteredMedia = mediaFilter === 'all' ? media : media.filter((m) => m.file_type === mediaFilter);
+  const onlineCount = displays.filter((d) => d.status === 'online').length;
 
   return (
     <div style={{ padding: 32 }} className="fade-in">
-      <div style={{ marginBottom: 32 }}>
-        <h1 className="page-title">Create Broadcast</h1>
-        <p className="page-subtitle">Upload once, broadcast to multiple displays simultaneously</p>
+      {showPreview && (
+        <PlaylistPreviewModal
+          playlist={playlist}
+          loopPlaylist={config.loopPlaylist}
+          imageDuration={Number(config.imageDuration) || 10}
+          onClose={() => setShowPreview(false)}
+        />
+      )}
+
+      <div style={{ marginBottom: 28 }}>
+        <h1 className="page-title">Create Broadcast &amp; Playlist</h1>
+        <p className="page-subtitle">Select single media or build an ordered multi-video &amp; image playlist to publish to your TVs</p>
       </div>
 
       {/* Step Progress */}
-      <div style={{ display: 'flex', alignItems: 'center', marginBottom: 36, overflowX: 'auto', paddingBottom: 8 }}>
+      <div style={{ display: 'flex', alignItems: 'center', marginBottom: 32, overflowX: 'auto', paddingBottom: 8 }}>
         {steps.map((label, i) => (
           <React.Fragment key={i}>
-            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 8, minWidth: 80 }}>
+            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 8, minWidth: 90 }}>
               <StepIndicator step={i + 1} current={step} />
               <span style={{ fontSize: 11, color: step === i + 1 ? '#3b82f6' : step > i + 1 ? '#10b981' : 'var(--text-muted)', fontWeight: step === i + 1 ? 600 : 400, textAlign: 'center' }}>
                 {label}
@@ -204,55 +364,230 @@ export default function CreateBroadcast() {
         </div>
       )}
 
-      {/* ===== STEP 1: SELECT MEDIA ===== */}
+      {/* ===== STEP 1: SELECT MULTIPLE MEDIA & BUILD PLAYLIST ===== */}
       {step === 1 && (
-        <div className="card">
-          <h3 style={{ fontSize: 18, fontWeight: 600, marginBottom: 6 }}>Step 1: Select Media Content</h3>
-          <p style={{ fontSize: 14, color: 'var(--text-muted)', marginBottom: 24 }}>Choose the content to broadcast to your displays</p>
-
-          {media.length === 0 ? (
-            <div style={{ textAlign: 'center', padding: 60, color: 'var(--text-muted)' }}>
-              <Image size={48} style={{ opacity: 0.2, marginBottom: 16 }} />
-              <p>No media found. Please upload files in the Media Library first.</p>
+        <div style={{ display: 'grid', gap: 20 }}>
+          {/* Active Playlist Queue */}
+          <div className="card" style={{ border: playlist.length > 0 ? '1px solid rgba(59,130,246,0.35)' : undefined }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12, marginBottom: 16 }}>
+              <div>
+                <h3 style={{ fontSize: 17, fontWeight: 700 }}>
+                  Playlist Queue ({playlist.length} {playlist.length === 1 ? 'item' : 'items'})
+                </h3>
+                <p style={{ fontSize: 13, color: 'var(--text-muted)' }}>
+                  TVs play items in order automatically (#1 → #{Math.max(1, playlist.length)}). Drag or use arrows to reorder.
+                </p>
+              </div>
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  multiple
+                  accept="image/*,video/mp4,video/webm,video/ogg,application/pdf"
+                  style={{ display: 'none' }}
+                  onChange={(e) => handleMultiUpload(e.target.files)}
+                />
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  onClick={() => fileInputRef.current?.click()}
+                  disabled={uploading}
+                >
+                  <Upload size={14} /> {uploading ? 'Uploading...' : 'Add Media (Multi-File)'}
+                </button>
+                {playlist.length > 0 && (
+                  <>
+                    <button type="button" className="btn btn-secondary btn-sm" onClick={() => setShowPreview(true)}>
+                      <Play size={14} /> Preview Playlist
+                    </button>
+                    <button type="button" className="btn btn-secondary btn-sm" onClick={() => setPlaylist([])}>
+                      Clear
+                    </button>
+                  </>
+                )}
+              </div>
             </div>
-          ) : (
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(200px, 1fr))', gap: 14 }}>
-              {media.map(item => {
-                const isSelected = selectedMedia?.id === item.id;
-                return (
-                  <div key={item.id}
-                    onClick={() => setSelectedMedia(item)}
+
+            {uploadStatus && (
+              <div style={{ padding: '8px 12px', borderRadius: 8, background: 'rgba(16,185,129,0.1)', border: '1px solid rgba(16,185,129,0.3)', color: '#34d399', fontSize: 12, marginBottom: 12 }}>
+                {uploadStatus}
+              </div>
+            )}
+
+            {playlist.length === 0 ? (
+              <div style={{
+                padding: '24px 16px', textAlign: 'center', borderRadius: 10,
+                border: '1px dashed var(--border)', color: 'var(--text-muted)', fontSize: 13
+              }}>
+                Click <strong>Add Media (Multi-File)</strong> above to upload multiple videos/images, or select items from your Media Library below.
+              </div>
+            ) : (
+              <div style={{ display: 'grid', gap: 8 }}>
+                {playlist.map((item, idx) => (
+                  <div
+                    key={`${item.id}-${idx}`}
+                    draggable
+                    onDragStart={() => setDragIndex(idx)}
+                    onDragOver={(e) => e.preventDefault()}
+                    onDrop={() => {
+                      if (dragIndex !== null) movePlaylistItem(dragIndex, idx);
+                      setDragIndex(null);
+                    }}
                     style={{
-                      border: `2px solid ${isSelected ? '#3b82f6' : 'var(--border)'}`,
-                      borderRadius: 12, overflow: 'hidden', cursor: 'pointer',
-                      background: isSelected ? 'rgba(59,130,246,0.08)' : 'var(--bg-secondary)',
-                      transition: 'all 0.2s', transform: isSelected ? 'scale(1.02)' : 'scale(1)',
-                      boxShadow: isSelected ? '0 0 0 3px rgba(59,130,246,0.2)' : 'none'
+                      display: 'flex', alignItems: 'center', gap: 12, padding: '10px 12px',
+                      borderRadius: 10, background: 'var(--bg-secondary)',
+                      border: dragIndex === idx ? '1px solid #3b82f6' : '1px solid var(--border)'
+                    }}
+                  >
+                    <GripVertical size={16} color="var(--text-muted)" style={{ cursor: 'grab', flexShrink: 0 }} />
+                    <span style={{
+                      minWidth: 28, height: 24, borderRadius: 6, background: 'rgba(59,130,246,0.16)',
+                      color: '#60a5fa', fontSize: 12, fontWeight: 700, display: 'flex', alignItems: 'center', justifyContent: 'center', fontFamily: 'monospace'
                     }}>
-                    <div style={{ height: 120, background: '#0a0f1e', display: 'flex', alignItems: 'center', justifyContent: 'center', position: 'relative' }}>
+                      #{idx + 1}
+                    </span>
+
+                    <div style={{ width: 48, height: 34, borderRadius: 6, overflow: 'hidden', background: '#050811', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
                       {item.file_type === 'image' ? (
-                        <img src={getMediaUrl(item.file_path)} alt={item.original_name} style={{ width: '100%', height: '100%', objectFit: 'cover' }} onError={e => { e.target.style.display = 'none'; }} />
+                        <img src={getMediaUrl(item.file_path)} alt={item.original_name} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
                       ) : (
-                        <div style={{ textAlign: 'center' }}>{getMediaIcon(item.file_type)}</div>
-                      )}
-                      {isSelected && (
-                        <div style={{ position: 'absolute', top: 8, right: 8, width: 24, height: 24, borderRadius: '50%', background: '#3b82f6', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                          <span style={{ color: '#fff', fontSize: 12 }}>✓</span>
-                        </div>
+                        getMediaIcon(item.file_type)
                       )}
                     </div>
-                    <div style={{ padding: '10px 12px' }}>
-                      <p style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-primary)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{item.original_name}</p>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 4 }}>
-                        {getMediaIcon(item.file_type)}
-                        <span style={{ fontSize: 11, color: 'var(--text-muted)', textTransform: 'capitalize' }}>{item.file_type}</span>
+
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-primary)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                        {item.original_name}
+                      </div>
+                      <div style={{ fontSize: 11, color: 'var(--text-muted)', textTransform: 'capitalize' }}>
+                        {item.file_type} {item.file_type !== 'video' ? `· ${config.imageDuration || 10}s display` : '· Plays until video ends'}
                       </div>
                     </div>
+
+                    <div style={{ display: 'flex', gap: 4 }}>
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        style={{ padding: '4px 8px' }}
+                        onClick={() => movePlaylistItem(idx, idx - 1)}
+                        disabled={idx === 0}
+                        title="Move Up"
+                      >
+                        <ArrowUp size={13} />
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        style={{ padding: '4px 8px' }}
+                        onClick={() => movePlaylistItem(idx, idx + 1)}
+                        disabled={idx === playlist.length - 1}
+                        title="Move Down"
+                      >
+                        <ArrowDown size={13} />
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        style={{ padding: '4px 8px', color: '#f87171' }}
+                        onClick={() => removePlaylistAt(idx)}
+                        title="Remove from Playlist"
+                      >
+                        <X size={13} />
+                      </button>
+                    </div>
                   </div>
-                );
-              })}
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Media Library Picker */}
+          <div className="card">
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12, marginBottom: 18 }}>
+              <div>
+                <h3 style={{ fontSize: 17, fontWeight: 600, marginBottom: 4 }}>Media Library ({media.length} files)</h3>
+                <p style={{ fontSize: 13, color: 'var(--text-muted)' }}>Click items to add/remove them from the broadcast playlist</p>
+              </div>
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                {['all', 'video', 'image', 'pdf', 'announcement'].map((t) => (
+                  <button
+                    key={t}
+                    type="button"
+                    className={`btn btn-sm ${mediaFilter === t ? 'btn-primary' : 'btn-secondary'}`}
+                    onClick={() => setMediaFilter(t)}
+                    style={{ textTransform: 'capitalize' }}
+                  >
+                    {t}
+                  </button>
+                ))}
+              </div>
             </div>
-          )}
+
+            {filteredMedia.length === 0 ? (
+              <div style={{ textAlign: 'center', padding: 48, color: 'var(--text-muted)' }}>
+                <Image size={44} style={{ opacity: 0.2, marginBottom: 12 }} />
+                <p>No media found. Use <strong>Add Media (Multi-File)</strong> above to upload videos or images.</p>
+              </div>
+            ) : (
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(200px, 1fr))', gap: 14 }}>
+                {filteredMedia.map((item) => {
+                  const firstOrder = playlist.findIndex((p) => p.id === item.id);
+                  const isSelected = firstOrder !== -1;
+                  return (
+                    <div
+                      key={item.id}
+                      onClick={() => togglePlaylistItem(item)}
+                      style={{
+                        border: `2px solid ${isSelected ? '#3b82f6' : 'var(--border)'}`,
+                        borderRadius: 12, overflow: 'hidden', cursor: 'pointer',
+                        background: isSelected ? 'rgba(59,130,246,0.08)' : 'var(--bg-secondary)',
+                        transition: 'all 0.2s',
+                        boxShadow: isSelected ? '0 0 0 3px rgba(59,130,246,0.18)' : 'none'
+                      }}
+                    >
+                      <div style={{ height: 118, background: '#0a0f1e', display: 'flex', alignItems: 'center', justifyContent: 'center', position: 'relative' }}>
+                        {item.file_type === 'image' ? (
+                          <img src={getMediaUrl(item.file_path)} alt={item.original_name} style={{ width: '100%', height: '100%', objectFit: 'cover' }} onError={(e) => { e.target.style.display = 'none'; }} />
+                        ) : (
+                          <div style={{ textAlign: 'center' }}>{getMediaIcon(item.file_type)}</div>
+                        )}
+                        {isSelected && (
+                          <div style={{
+                            position: 'absolute', top: 8, right: 8, padding: '3px 8px', borderRadius: 999,
+                            background: '#3b82f6', color: '#fff', fontSize: 11, fontWeight: 700
+                          }}>
+                            #{firstOrder + 1}
+                          </div>
+                        )}
+                      </div>
+                      <div style={{ padding: '10px 12px' }}>
+                        <p style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-primary)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                          {item.original_name}
+                        </p>
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginTop: 6 }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                            {getMediaIcon(item.file_type)}
+                            <span style={{ fontSize: 11, color: 'var(--text-muted)', textTransform: 'capitalize' }}>{item.file_type}</span>
+                          </div>
+                          {isSelected && (
+                            <button
+                              type="button"
+                              className="btn btn-secondary btn-sm"
+                              style={{ padding: '2px 6px', fontSize: 10 }}
+                              onClick={(e) => appendPlaylistItem(item, e)}
+                              title="Add again to playlist"
+                            >
+                              + Add Again
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
         </div>
       )}
 
@@ -261,29 +596,38 @@ export default function CreateBroadcast() {
         <div className="card">
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 24, flexWrap: 'wrap', gap: 12 }}>
             <div>
-              <h3 style={{ fontSize: 18, fontWeight: 600, marginBottom: 4 }}>Step 2: Select Target Displays</h3>
-              <p style={{ fontSize: 14, color: 'var(--text-muted)' }}>{selectedDisplays.length} of {displays.length} displays selected</p>
+              <h3 style={{ fontSize: 18, fontWeight: 600, marginBottom: 4 }}>Step 2: Select Target TV(s) / Displays</h3>
+              <p style={{ fontSize: 14, color: 'var(--text-muted)' }}>
+                {selectedDisplays.length} of {displays.length} selected ({onlineCount} currently online)
+              </p>
             </div>
-            <div style={{ display: 'flex', gap: 8 }}>
-              <button className="btn btn-secondary btn-sm" onClick={selectAll}>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              <button type="button" className="btn btn-primary btn-sm" onClick={selectOnlineTvs}>
+                <Tv size={14} /> All Connected TVs ({onlineCount})
+              </button>
+              <button type="button" className="btn btn-secondary btn-sm" onClick={selectAll}>
                 <CheckSquare size={14} /> Select All
               </button>
-              <button className="btn btn-secondary btn-sm" onClick={clearAll}>
+              <button type="button" className="btn btn-secondary btn-sm" onClick={clearAll}>
                 <Square size={14} /> Clear All
               </button>
             </div>
           </div>
+
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))', gap: 12 }}>
-            {displays.map(d => {
-              const isSel = selectedDisplays.find(x => x.id === d.id);
+            {displays.map((d) => {
+              const isSel = selectedDisplays.find((x) => x.id === d.id);
               return (
-                <div key={d.id} onClick={() => toggleDisplay(d)}
+                <div
+                  key={d.id}
+                  onClick={() => toggleDisplay(d)}
                   style={{
                     padding: '14px 16px', borderRadius: 10, cursor: 'pointer',
                     border: `2px solid ${isSel ? '#3b82f6' : 'var(--border)'}`,
                     background: isSel ? 'rgba(59,130,246,0.08)' : 'var(--bg-secondary)',
                     display: 'flex', alignItems: 'center', gap: 14, transition: 'all 0.2s'
-                  }}>
+                  }}
+                >
                   <div style={{
                     width: 20, height: 20, borderRadius: 4,
                     border: `2px solid ${isSel ? '#3b82f6' : 'var(--border)'}`,
@@ -312,20 +656,39 @@ export default function CreateBroadcast() {
       {/* ===== STEP 3: BROADCAST TYPE ===== */}
       {step === 3 && (
         <div className="card">
-          <h3 style={{ fontSize: 18, fontWeight: 600, marginBottom: 8 }}>Step 3: Broadcast Type</h3>
-          <p style={{ fontSize: 14, color: 'var(--text-muted)', marginBottom: 24 }}>Choose how content will be distributed to selected displays</p>
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16, marginBottom: 24 }}>
+          <h3 style={{ fontSize: 18, fontWeight: 600, marginBottom: 8 }}>Step 3: Broadcast Mode</h3>
+          <p style={{ fontSize: 14, color: 'var(--text-muted)', marginBottom: 24 }}>
+            Choose how your selected media/playlist will be distributed
+          </p>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: 16, marginBottom: 24 }}>
             {[
-              { type: 'group', icon: <Users size={28} />, title: 'Group Broadcast', desc: 'Send the same content to all selected displays simultaneously', color: '#3b82f6' },
-              { type: 'individual', icon: <User size={28} />, title: 'Individual Broadcast', desc: 'Assign different content to each selected display', color: '#8b5cf6' }
-            ].map(opt => (
-              <div key={opt.type} onClick={() => setBroadcastType(opt.type)}
+              {
+                type: 'group',
+                icon: <Users size={28} />,
+                title: playlist.length > 1 ? `Playlist Broadcast (${playlist.length} items)` : 'Group Broadcast',
+                desc: playlist.length > 1
+                  ? 'Play the ordered media playlist sequentially on all selected TVs automatically'
+                  : 'Send the selected content to all selected displays simultaneously',
+                color: '#3b82f6'
+              },
+              {
+                type: 'individual',
+                icon: <User size={28} />,
+                title: 'Individual Broadcast',
+                desc: 'Assign different single media items to each selected display',
+                color: '#8b5cf6'
+              }
+            ].map((opt) => (
+              <div
+                key={opt.type}
+                onClick={() => setBroadcastType(opt.type)}
                 style={{
                   padding: 24, borderRadius: 14, cursor: 'pointer',
                   border: `2px solid ${broadcastType === opt.type ? opt.color : 'var(--border)'}`,
                   background: broadcastType === opt.type ? `${opt.color}11` : 'var(--bg-secondary)',
                   transition: 'all 0.2s', textAlign: 'center'
-                }}>
+                }}
+              >
                 <div style={{ color: broadcastType === opt.type ? opt.color : 'var(--text-muted)', marginBottom: 12 }}>{opt.icon}</div>
                 <div style={{ fontSize: 16, fontWeight: 700, color: broadcastType === opt.type ? 'var(--text-primary)' : 'var(--text-secondary)', marginBottom: 8 }}>{opt.title}</div>
                 <div style={{ fontSize: 13, color: 'var(--text-muted)' }}>{opt.desc}</div>
@@ -333,26 +696,38 @@ export default function CreateBroadcast() {
             ))}
           </div>
 
-          {/* Individual assignments */}
+          {broadcastType === 'group' && playlist.length > 0 && (
+            <div style={{ padding: 16, borderRadius: 10, background: 'rgba(59,130,246,0.06)', border: '1px solid rgba(59,130,246,0.2)' }}>
+              <p style={{ fontSize: 13, fontWeight: 600, color: '#60a5fa', marginBottom: 8 }}>Playback Order Preview:</p>
+              <p style={{ fontSize: 13, color: 'var(--text-secondary)', lineHeight: 1.6 }}>
+                {playlist.map((p, idx) => `${idx + 1}. ${p.original_name}`).join('  →  ')}
+                {config.loopPlaylist ? '  →  (Repeat from #1)' : ''}
+              </p>
+            </div>
+          )}
+
           {broadcastType === 'individual' && (
             <div>
               <h4 style={{ fontSize: 15, fontWeight: 600, marginBottom: 16, color: '#8b5cf6' }}>Assign Content to Each Display</h4>
               <div style={{ display: 'grid', gap: 12 }}>
-                {selectedDisplays.map(d => (
-                  <div key={d.id} style={{ display: 'flex', alignItems: 'center', gap: 16, padding: '14px 16px', background: 'var(--bg-secondary)', borderRadius: 10, border: '1px solid var(--border)' }}>
-                    <div style={{ flex: 1, minWidth: 0 }}>
+                {selectedDisplays.map((d) => (
+                  <div key={d.id} style={{ display: 'flex', alignItems: 'center', gap: 16, padding: '14px 16px', background: 'var(--bg-secondary)', borderRadius: 10, border: '1px solid var(--border)', flexWrap: 'wrap' }}>
+                    <div style={{ flex: 1, minWidth: 150 }}>
                       <div style={{ fontSize: 14, fontWeight: 600, color: 'var(--text-primary)' }}>{d.name}</div>
                       <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>{d.display_id}</div>
                     </div>
                     <ChevronRight size={16} color="var(--text-muted)" />
-                    <select className="select" style={{ width: 240 }}
+                    <select
+                      className="select"
+                      style={{ width: 240 }}
                       value={individualAssignments[d.id]?.id || ''}
-                      onChange={e => {
-                        const med = media.find(m => m.id === parseInt(e.target.value));
-                        setIndividualAssignments(prev => ({ ...prev, [d.id]: med || null }));
-                      }}>
+                      onChange={(e) => {
+                        const med = media.find((m) => m.id === parseInt(e.target.value, 10));
+                        setIndividualAssignments((prev) => ({ ...prev, [d.id]: med || null }));
+                      }}
+                    >
                       <option value="">— Select content —</option>
-                      {media.map(m => <option key={m.id} value={m.id}>{m.original_name}</option>)}
+                      {media.map((m) => <option key={m.id} value={m.id}>{m.original_name}</option>)}
                     </select>
                     {individualAssignments[d.id] && <span style={{ color: '#10b981', fontSize: 18 }}>✓</span>}
                   </div>
@@ -363,66 +738,134 @@ export default function CreateBroadcast() {
         </div>
       )}
 
-      {/* ===== STEP 4: CONFIGURE ===== */}
+      {/* ===== STEP 4: CONFIGURE PLAYLIST & SCHEDULE ===== */}
       {step === 4 && (
         <div className="card">
-          <h3 style={{ fontSize: 18, fontWeight: 600, marginBottom: 8 }}>Step 4: Configure Broadcast</h3>
-          <p style={{ fontSize: 14, color: 'var(--text-muted)', marginBottom: 24 }}>Set scheduling and priority settings</p>
+          <h3 style={{ fontSize: 18, fontWeight: 600, marginBottom: 8 }}>Step 4: Configure Playlist &amp; Schedule</h3>
+          <p style={{ fontSize: 14, color: 'var(--text-muted)', marginBottom: 24 }}>Set broadcast title, looping, image display duration, and schedule</p>
           <div style={{ display: 'grid', gap: 20 }}>
             <div>
               <label>Broadcast Title *</label>
-              <input className="input" placeholder="e.g. Morning Announcement - Nov 2025" value={config.title}
-                onChange={e => setConfig(c => ({ ...c, title: e.target.value }))} />
+              <input
+                className="input"
+                placeholder="e.g. Campus Events Playlist - Dec 2026"
+                value={config.title}
+                onChange={(e) => setConfig((c) => ({ ...c, title: e.target.value }))}
+              />
             </div>
+
+            {broadcastType !== 'individual' && (
+              <div className="grid grid-2">
+                <div style={{ padding: 14, borderRadius: 10, background: 'var(--bg-secondary)', border: '1px solid var(--border)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+                  <div>
+                    <div style={{ fontSize: 14, fontWeight: 600, display: 'flex', alignItems: 'center', gap: 8 }}>
+                      <Repeat size={15} color="#3b82f6" /> Loop Playlist Continuously
+                    </div>
+                    <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 2 }}>
+                      Automatically repeat from Item #1 after the last item finishes
+                    </div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={config.loopPlaylist}
+                    onChange={(e) => setConfig((c) => ({ ...c, loopPlaylist: e.target.checked }))}
+                    style={{ width: 20, height: 20, cursor: 'pointer' }}
+                  />
+                </div>
+
+                <div>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <Clock size={14} color="#8b5cf6" /> Image Display Duration (seconds)
+                  </label>
+                  <input
+                    className="input"
+                    type="number"
+                    min={2}
+                    max={3600}
+                    value={config.imageDuration}
+                    onChange={(e) => setConfig((c) => ({ ...c, imageDuration: e.target.value }))}
+                  />
+                  <p style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 4 }}>
+                    Videos play for their full length automatically; images advance after this many seconds
+                  </p>
+                </div>
+              </div>
+            )}
+
             <div className="grid grid-2">
               <div>
-                <label>Start Date & Time</label>
-                <input className="input" type="datetime-local" value={config.startTime}
-                  onChange={e => setConfig(c => ({ ...c, startTime: e.target.value }))} />
-                <p style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 4 }}>Leave blank to start immediately</p>
+                <label>Start Date &amp; Time</label>
+                <input
+                  className="input"
+                  type="datetime-local"
+                  value={config.startTime}
+                  onChange={(e) => setConfig((c) => ({ ...c, startTime: e.target.value }))}
+                />
+                <p style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 4 }}>Leave blank to publish immediately</p>
               </div>
               <div>
-                <label>End Date & Time</label>
-                <input className="input" type="datetime-local" value={config.endTime}
-                  onChange={e => setConfig(c => ({ ...c, endTime: e.target.value }))} />
+                <label>End Date &amp; Time</label>
+                <input
+                  className="input"
+                  type="datetime-local"
+                  value={config.endTime}
+                  onChange={(e) => setConfig((c) => ({ ...c, endTime: e.target.value }))}
+                />
               </div>
             </div>
+
             <div className="grid grid-2">
               <div>
-                <label>Duration (seconds)</label>
-                <input className="input" type="number" placeholder="e.g. 30" value={config.duration}
-                  onChange={e => setConfig(c => ({ ...c, duration: e.target.value }))} />
+                <label>Overall Schedule Duration (seconds, optional)</label>
+                <input
+                  className="input"
+                  type="number"
+                  placeholder="Optional"
+                  value={config.duration}
+                  onChange={(e) => setConfig((c) => ({ ...c, duration: e.target.value }))}
+                />
               </div>
               <div>
                 <label>Priority</label>
-                <select className="select" value={config.priority}
-                  onChange={e => setConfig(c => ({ ...c, priority: e.target.value }))}>
+                <select
+                  className="select"
+                  value={config.priority}
+                  onChange={(e) => setConfig((c) => ({ ...c, priority: e.target.value }))}
+                >
                   <option value="low">Low</option>
                   <option value="normal">Normal</option>
                   <option value="high">High</option>
-                  <option value="urgent">🚨 Urgent</option>
+                  <option value="urgent">Urgent</option>
                 </select>
               </div>
             </div>
+
             <div>
               <label>Notes (optional)</label>
-              <textarea className="input" placeholder="Additional notes for this broadcast..." value={config.notes}
-                onChange={e => setConfig(c => ({ ...c, notes: e.target.value }))} rows={3} style={{ resize: 'vertical' }} />
+              <textarea
+                className="input"
+                placeholder="Additional notes for this broadcast..."
+                value={config.notes}
+                onChange={(e) => setConfig((c) => ({ ...c, notes: e.target.value }))}
+                rows={3}
+                style={{ resize: 'vertical' }}
+              />
             </div>
 
-            {/* Summary box */}
+            {/* Summary */}
             <div style={{ padding: 20, background: 'rgba(59,130,246,0.06)', borderRadius: 12, border: '1px solid rgba(59,130,246,0.2)' }}>
-              <h4 style={{ fontSize: 14, fontWeight: 600, marginBottom: 14, color: '#3b82f6' }}>📋 Broadcast Summary</h4>
+              <h4 style={{ fontSize: 14, fontWeight: 600, marginBottom: 14, color: '#3b82f6' }}>Broadcast Summary</h4>
               <div style={{ display: 'grid', gap: 8 }}>
                 {[
-                  ['Content', selectedMedia?.original_name || '—'],
-                  ['Type', broadcastType === 'group' ? 'Group Broadcast' : 'Individual Broadcast'],
-                  ['Displays', `${selectedDisplays.length} display(s): ${selectedDisplays.map(d => d.display_id).join(', ')}`],
-                  ['Priority', config.priority],
-                  ['Schedule', config.startTime ? new Date(config.startTime).toLocaleString() : 'Immediate'],
+                  ['Mode', broadcastType === 'individual' ? 'Individual Assignment' : (playlist.length > 1 ? `Playlist (${playlist.length} items)` : 'Single Media')],
+                  ['Playlist Order', broadcastType === 'individual' ? 'Assigned per TV' : playlist.map((p, i) => `#${i + 1} ${p.original_name}`).join(' → ')],
+                  ['Looping', broadcastType === 'individual' ? 'N/A' : (config.loopPlaylist ? 'Enabled (Repeats automatically)' : 'Disabled (Play once)')],
+                  ['Image Duration', `${config.imageDuration || 10} seconds`],
+                  ['Target TVs', `${selectedDisplays.length} display(s): ${selectedDisplays.map((d) => d.display_id).join(', ')}`],
+                  ['Schedule', config.startTime ? new Date(config.startTime).toLocaleString() : 'Immediate']
                 ].map(([key, val]) => (
                   <div key={key} style={{ display: 'flex', gap: 12 }}>
-                    <span style={{ fontSize: 13, color: 'var(--text-muted)', width: 90, flexShrink: 0 }}>{key}</span>
+                    <span style={{ fontSize: 13, color: 'var(--text-muted)', width: 120, flexShrink: 0 }}>{key}</span>
                     <span style={{ fontSize: 13, color: 'var(--text-primary)', fontWeight: 500 }}>{val}</span>
                   </div>
                 ))}
@@ -434,22 +877,24 @@ export default function CreateBroadcast() {
 
       {/* ===== STEP 5: SUCCESS ===== */}
       {step === 5 && result && (
-        <div className="card" style={{ textAlign: 'center', padding: 60 }}>
-          <div style={{ width: 80, height: 80, borderRadius: '50%', background: 'rgba(16,185,129,0.15)', border: '3px solid #10b981', display: 'flex', alignItems: 'center', justifyContent: 'center', margin: '0 auto 24px' }}>
-            <CheckCircle size={40} color="#10b981" />
+        <div className="card" style={{ textAlign: 'center', padding: 48 }}>
+          <div style={{ width: 76, height: 76, borderRadius: '50%', background: 'rgba(16,185,129,0.15)', border: '3px solid #10b981', display: 'flex', alignItems: 'center', justifyContent: 'center', margin: '0 auto 20px' }}>
+            <CheckCircle size={38} color="#10b981" />
           </div>
-          <h2 style={{ fontSize: 24, fontWeight: 800, color: '#10b981', marginBottom: 8 }}>Broadcast Started!</h2>
-          <p style={{ color: 'var(--text-muted)', fontSize: 15, marginBottom: 32 }}>
+          <h2 style={{ fontSize: 24, fontWeight: 800, color: '#10b981', marginBottom: 8 }}>
+            {result.playlist?.length > 1 ? 'Playlist Published!' : 'Broadcast Started!'}
+          </h2>
+          <p style={{ color: 'var(--text-muted)', fontSize: 15, marginBottom: 28 }}>
             Content is now being delivered to {result.displayCount} display(s) in real-time
           </p>
-          <div style={{ display: 'inline-grid', gap: 12, textAlign: 'left', background: 'rgba(16,185,129,0.06)', border: '1px solid rgba(16,185,129,0.2)', borderRadius: 14, padding: 24, marginBottom: 32, minWidth: 360 }}>
+
+          <div style={{ display: 'inline-grid', gap: 10, textAlign: 'left', background: 'rgba(16,185,129,0.06)', border: '1px solid rgba(16,185,129,0.2)', borderRadius: 14, padding: 22, marginBottom: 24, minWidth: 340, maxWidth: '100%' }}>
             {[
               ['Broadcast ID', result.broadcastId],
               ['Title', result.broadcast?.title],
               ['Display Count', `${result.displayCount} display(s)`],
-              ['Content', selectedMedia?.original_name],
-              ['Status', result.status === 'active' ? '🟢 Live Now' : '🕐 Scheduled'],
-              ['Type', broadcastType === 'group' ? '👥 Group Broadcast' : '👤 Individual Broadcast'],
+              ['Playlist Items', result.playlist?.length ? `${result.playlist.length} item(s): ${result.playlist.map((p) => p.mediaName).join(' → ')}` : playlist[0]?.original_name],
+              ['Status', result.status === 'active' ? 'Live Now' : 'Scheduled']
             ].map(([key, val]) => (
               <div key={key} style={{ display: 'flex', gap: 16, alignItems: 'flex-start' }}>
                 <span style={{ fontSize: 13, color: 'var(--text-muted)', width: 110, flexShrink: 0 }}>{key}</span>
@@ -458,10 +903,10 @@ export default function CreateBroadcast() {
             ))}
           </div>
 
-          <div style={{ padding: 16, background: 'rgba(59,130,246,0.08)', borderRadius: 10, border: '1px solid rgba(59,130,246,0.2)', marginBottom: 28, textAlign: 'left' }}>
-            <p style={{ fontSize: 13, color: '#94a3b8', marginBottom: 8, fontWeight: 600 }}>📡 Live Delivery &amp; Playback Status:</p>
+          <div style={{ padding: 16, background: 'rgba(59,130,246,0.08)', borderRadius: 10, border: '1px solid rgba(59,130,246,0.2)', marginBottom: 24, textAlign: 'left' }}>
+            <p style={{ fontSize: 13, color: '#94a3b8', marginBottom: 8, fontWeight: 600 }}>Live Delivery &amp; Playback Status:</p>
             <div style={{ display: 'grid', gap: 6 }}>
-              {(result.deliveryResults || selectedDisplays.map(d => ({ displayId: d.display_id, displayName: d.name, status: 'pending' }))).map(d => (
+              {(result.deliveryResults || selectedDisplays.map((d) => ({ displayId: d.display_id, displayName: d.name, status: 'pending' }))).map((d) => (
                 <div key={d.displayId} style={{ display: 'flex', gap: 10, alignItems: 'center', justifyContent: 'space-between', padding: '6px 10px', borderRadius: 8, background: 'rgba(15,23,42,0.5)' }}>
                   <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
                     <span style={{ fontSize: 11, fontFamily: 'monospace', color: '#3b82f6' }}>{d.displayId}</span>
@@ -489,11 +934,11 @@ export default function CreateBroadcast() {
       {/* Navigation Buttons */}
       {step < 5 && (
         <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: 24 }}>
-          <button className="btn btn-secondary" onClick={() => setStep(s => Math.max(1, s - 1))} disabled={step === 1}>
+          <button className="btn btn-secondary" onClick={() => setStep((s) => Math.max(1, s - 1))} disabled={step === 1}>
             <ChevronLeft size={16} /> Back
           </button>
           {step < 4 ? (
-            <button className="btn btn-primary" onClick={() => setStep(s => s + 1)} disabled={!canProceed()}>
+            <button className="btn btn-primary" onClick={() => setStep((s) => s + 1)} disabled={!canProceed()}>
               Next <ChevronRight size={16} />
             </button>
           ) : (
@@ -501,11 +946,11 @@ export default function CreateBroadcast() {
               {broadcasting ? (
                 <>
                   <div style={{ width: 18, height: 18, border: '2px solid rgba(255,255,255,0.3)', borderTopColor: '#fff', borderRadius: '50%', animation: 'spin 0.7s linear infinite' }} />
-                  Broadcasting...
+                  Publishing...
                 </>
               ) : (
                 <>
-                  <Zap size={18} /> Start Broadcast
+                  <Zap size={18} /> {playlist.length > 1 ? 'Publish Playlist' : 'Start Broadcast'}
                 </>
               )}
             </button>

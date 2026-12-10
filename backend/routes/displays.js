@@ -2,6 +2,7 @@ const express = require('express');
 const router = express.Router();
 const db = require('../db');
 const { authenticateToken } = require('../middleware/auth');
+const { getDisplayPlaybackPayload } = require('../utils/playlistHelper');
 
 // GET /api/displays - Get all displays
 router.get('/', authenticateToken, async (req, res) => {
@@ -65,23 +66,25 @@ router.get('/:id', authenticateToken, async (req, res) => {
   }
 });
 
-// GET /api/displays/player/:displayId - Get display for player (no auth required)
+// GET /api/displays/player/:displayId - Get display + ordered playlist for player (no auth required)
 router.get('/player/:displayId', async (req, res) => {
   try {
-    const [rows] = await db.execute(`
-      SELECT d.*, m.original_name as content_name, m.file_type, m.file_path, m.mime_type,
-             b.broadcast_id as current_broadcast_code
-      FROM displays d
-      LEFT JOIN media m ON d.current_content_id = m.id
-      LEFT JOIN broadcasts b ON d.current_broadcast_id = b.id
-      WHERE d.display_id = ?
-    `, [req.params.displayId]);
-
-    if (rows.length === 0) {
+    const result = await getDisplayPlaybackPayload(db, req.params.displayId);
+    if (!result) {
       return res.status(404).json({ success: false, message: 'Display not found' });
     }
-    res.json({ success: true, data: rows[0] });
+    const { display, playback } = result;
+    res.json({
+      success: true,
+      data: {
+        ...display,
+        loopPlaylist: playback.loopPlaylist,
+        imageDuration: playback.imageDuration,
+        playlist: playback.playlist
+      }
+    });
   } catch (error) {
+    console.error('Fetch player display error:', error);
     res.status(500).json({ success: false, message: 'Failed to fetch display info' });
   }
 });

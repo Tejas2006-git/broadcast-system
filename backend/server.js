@@ -8,6 +8,7 @@ const fs = require('fs');
 const bcrypt = require('bcrypt');
 const db = require('./db');
 const { getLanAddresses, getPrimaryLanIp } = require('./utils/network');
+const { getDisplayPlaybackPayload } = require('./utils/playlistHelper');
 
 // Ensure uploads folder exists
 const uploadsDir = path.join(__dirname, 'uploads');
@@ -178,6 +179,14 @@ io.on('connection', (socket) => {
     emitStatsUpdate();
   });
 
+  // TV player waits for admin to claim its 6-digit pairing code
+  socket.on('join-pairing', (data) => {
+    const cleanCode = String(data?.code || '').trim().toUpperCase();
+    if (cleanCode) {
+      socket.join(`pair-${cleanCode}`);
+    }
+  });
+
   // Display player registers itself
   socket.on('register-display', async (data) => {
     const { displayId } = data;
@@ -192,17 +201,10 @@ io.on('connection', (socket) => {
 
     // Check display state and update online status if active
     try {
-      const [rows] = await db.execute(`
-        SELECT d.*, m.original_name as content_name, m.file_type, m.file_path, m.mime_type,
-               b.broadcast_id as current_broadcast_code
-        FROM displays d
-        LEFT JOIN media m ON d.current_content_id = m.id
-        LEFT JOIN broadcasts b ON d.current_broadcast_id = b.id
-        WHERE d.display_id = ?
-      `, [displayId]);
+      const payloadResult = await getDisplayPlaybackPayload(db, displayId);
 
-      if (rows.length > 0) {
-        const display = rows[0];
+      if (payloadResult) {
+        const { display, playback } = payloadResult;
         if (!display.is_active) {
           socket.emit('tv-disconnected', {
             displayId,
@@ -216,21 +218,8 @@ io.on('connection', (socket) => {
           [displayId]
         );
 
-        // Send current content to the display
-        if (display.current_content_id) {
-          socket.emit('content-update', {
-            displayId,
-            broadcastId: display.current_broadcast_code || null,
-            broadcastDbId: display.current_broadcast_id || null,
-            mediaId: display.current_content_id,
-            mediaName: display.content_name,
-            fileType: display.file_type,
-            filePath: display.file_path,
-            mimeType: display.mime_type
-          });
-        } else {
-          socket.emit('content-update', { displayId, mediaId: null });
-        }
+        // Send current content / full ordered playlist to the display
+        socket.emit('content-update', playback);
       }
 
       // Notify admin of status change
@@ -465,12 +454,22 @@ async function initDatabase() {
         tv_name VARCHAR(100) NULL,
         location VARCHAR(200) NULL,
         display_id VARCHAR(20) NULL,
+        source ENUM('admin', 'tv') DEFAULT 'admin',
         status ENUM('pending', 'paired', 'expired') DEFAULT 'pending',
         expires_at TIMESTAMP NOT NULL,
         paired_at TIMESTAMP NULL,
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
       )
     `);
+
+    const [pairSourceCheck] = await db.execute(
+      `SELECT COUNT(*) AS cnt FROM INFORMATION_SCHEMA.COLUMNS
+       WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'tv_pairing_codes' AND COLUMN_NAME = 'source'`
+    );
+    if (pairSourceCheck[0].cnt === 0) {
+      await db.execute("ALTER TABLE tv_pairing_codes ADD COLUMN source ENUM('admin', 'tv') DEFAULT 'admin'");
+      console.log('✅ Migrated tv_pairing_codes table: added source column');
+    }
 
     await db.execute(`
       CREATE TABLE IF NOT EXISTS media (
@@ -507,11 +506,13 @@ async function initDatabase() {
         id INT AUTO_INCREMENT PRIMARY KEY,
         broadcast_id VARCHAR(50) UNIQUE NOT NULL,
         title VARCHAR(200) NOT NULL,
-        broadcast_type ENUM('group', 'individual') DEFAULT 'group',
+        broadcast_type ENUM('group', 'individual', 'playlist') DEFAULT 'group',
         status ENUM('active', 'scheduled', 'completed', 'failed', 'stopped') DEFAULT 'scheduled',
         start_time TIMESTAMP NULL,
         end_time TIMESTAMP NULL,
         duration INT DEFAULT NULL,
+        loop_playlist BOOLEAN DEFAULT TRUE,
+        image_duration INT DEFAULT 10,
         priority ENUM('low', 'normal', 'high', 'urgent') DEFAULT 'normal',
         display_count INT DEFAULT 0,
         notes TEXT,
@@ -519,6 +520,48 @@ async function initDatabase() {
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
         updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
         FOREIGN KEY (created_by) REFERENCES admins(id) ON DELETE SET NULL
+      )
+    `);
+
+    // Safely extend broadcasts table for playlist support on existing DBs
+    const [bcTypeInfo] = await db.execute(
+      `SELECT COLUMN_TYPE FROM INFORMATION_SCHEMA.COLUMNS
+       WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'broadcasts' AND COLUMN_NAME = 'broadcast_type'`
+    );
+    if (bcTypeInfo[0]?.COLUMN_TYPE && !bcTypeInfo[0].COLUMN_TYPE.includes('playlist')) {
+      await db.execute("ALTER TABLE broadcasts MODIFY COLUMN broadcast_type ENUM('group', 'individual', 'playlist') DEFAULT 'group'");
+      console.log('✅ Migrated broadcasts table: extended broadcast_type enum for playlist');
+    }
+
+    const [bcLoopCheck] = await db.execute(
+      `SELECT COUNT(*) AS cnt FROM INFORMATION_SCHEMA.COLUMNS
+       WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'broadcasts' AND COLUMN_NAME = 'loop_playlist'`
+    );
+    if (bcLoopCheck[0].cnt === 0) {
+      await db.execute('ALTER TABLE broadcasts ADD COLUMN loop_playlist BOOLEAN DEFAULT TRUE');
+      console.log('✅ Migrated broadcasts table: added loop_playlist column');
+    }
+
+    const [bcImgDurCheck] = await db.execute(
+      `SELECT COUNT(*) AS cnt FROM INFORMATION_SCHEMA.COLUMNS
+       WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'broadcasts' AND COLUMN_NAME = 'image_duration'`
+    );
+    if (bcImgDurCheck[0].cnt === 0) {
+      await db.execute('ALTER TABLE broadcasts ADD COLUMN image_duration INT DEFAULT 10');
+      console.log('✅ Migrated broadcasts table: added image_duration column');
+    }
+
+    await db.execute(`
+      CREATE TABLE IF NOT EXISTS broadcast_playlist_items (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        broadcast_id INT NOT NULL,
+        media_id INT NOT NULL,
+        sort_order INT NOT NULL DEFAULT 0,
+        duration_seconds INT NULL,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY (broadcast_id) REFERENCES broadcasts(id) ON DELETE CASCADE,
+        FOREIGN KEY (media_id) REFERENCES media(id) ON DELETE CASCADE,
+        INDEX idx_broadcast_order (broadcast_id, sort_order)
       )
     `);
 
@@ -615,18 +658,13 @@ setInterval(async () => {
         [broadcast.media_id, broadcast.id, broadcast.display_id]
       );
 
-      // Get display info to emit socket event
+      // Get display info to emit socket event with full playlist support
       const [dispRows] = await db.execute('SELECT display_id FROM displays WHERE id = ?', [broadcast.display_id]);
-      const [mediaRows] = await db.execute('SELECT * FROM media WHERE id = ?', [broadcast.media_id]);
-      if (dispRows.length > 0 && mediaRows.length > 0) {
-        io.to(`display-${dispRows[0].display_id}`).emit('content-update', {
-          displayId: dispRows[0].display_id,
-          mediaId: mediaRows[0].id,
-          mediaName: mediaRows[0].original_name,
-          fileType: mediaRows[0].file_type,
-          filePath: mediaRows[0].file_path,
-          mimeType: mediaRows[0].mime_type
-        });
+      if (dispRows.length > 0) {
+        const result = await getDisplayPlaybackPayload(db, dispRows[0].display_id);
+        if (result?.playback) {
+          io.to(`display-${dispRows[0].display_id}`).emit('content-update', result.playback);
+        }
       }
     }
 

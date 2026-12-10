@@ -15,6 +15,83 @@ function generatePairingCode(length = 6) {
   return code;
 }
 
+function generateSixDigitNumericCode() {
+  return String(crypto.randomInt(100000, 1000000));
+}
+
+async function claimPairingRecord(connection, code, customName, customLocation, io) {
+  const [rows] = await connection.execute(
+    'SELECT * FROM tv_pairing_codes WHERE code = ? FOR UPDATE',
+    [code]
+  );
+
+  if (rows.length === 0) {
+    return { status: 404, body: { success: false, message: 'Invalid pairing code. Please check the 6-digit code and try again.' } };
+  }
+
+  const pairing = rows[0];
+
+  if (pairing.status === 'paired' && pairing.display_id) {
+    const [existingDisp] = await connection.execute(
+      'SELECT * FROM displays WHERE display_id = ?',
+      [pairing.display_id]
+    );
+    if (existingDisp.length > 0) {
+      return {
+        status: 200,
+        alreadyPaired: true,
+        display: existingDisp[0],
+        body: { success: true, message: 'TV already paired', data: existingDisp[0] }
+      };
+    }
+    return { status: 400, body: { success: false, message: 'This pairing code has already been used.' } };
+  }
+
+  if (pairing.status !== 'pending' || new Date(pairing.expires_at) <= new Date()) {
+    await connection.execute("UPDATE tv_pairing_codes SET status = 'expired' WHERE id = ?", [pairing.id]);
+    return { status: 400, body: { success: false, message: 'Pairing code has expired. Refresh the TV screen or generate a new code.' } };
+  }
+
+  const displayId = await generateUniqueDisplayId(connection, code);
+  const finalName = customName || pairing.tv_name || `Smart TV ${displayId}`;
+  const finalLocation = customLocation || pairing.location || 'Campus Display';
+
+  await connection.execute(
+    `INSERT INTO displays (display_id, name, location, description, status, is_active, connected_at, last_active)
+     VALUES (?, ?, ?, ?, 'online', TRUE, NOW(), NOW())`,
+    [displayId, finalName, finalLocation, `Connected via TV Pairing (${code})`]
+  );
+
+  await connection.execute(
+    `UPDATE tv_pairing_codes SET status = 'paired', display_id = ?, tv_name = COALESCE(tv_name, ?), location = COALESCE(location, ?), paired_at = NOW() WHERE id = ?`,
+    [displayId, finalName, finalLocation, pairing.id]
+  );
+
+  const [createdRows] = await connection.execute(
+    'SELECT * FROM displays WHERE display_id = ?',
+    [displayId]
+  );
+
+  const newDisplay = createdRows[0];
+
+  if (io) {
+    io.to(`pair-${code}`).emit('pair-completed', { code, display: newDisplay });
+    io.to('admin-room').emit('tv-paired', { code, display: newDisplay });
+    io.to('admin-room').emit('display-status-change', { displayId: newDisplay.display_id, status: 'online' });
+    io.to('admin-room').emit('stats-update-needed');
+  }
+
+  return {
+    status: 201,
+    display: newDisplay,
+    body: {
+      success: true,
+      message: 'TV paired and registered successfully',
+      data: newDisplay
+    }
+  };
+}
+
 async function generateUniqueDisplayId(connection, pairingCode) {
   const [rows] = await connection.execute(
     "SELECT display_id FROM displays WHERE display_id LIKE 'TV%'"
@@ -129,6 +206,119 @@ router.get('/pair/:code/status', authenticateToken, async (req, res) => {
   }
 });
 
+// POST /api/tv/player/init - TV Player opens /tv-player and requests a unique 6-digit pairing code (Public)
+router.post('/player/init', async (req, res) => {
+  try {
+    let code = '';
+    for (let attempt = 0; attempt < 8; attempt++) {
+      const candidate = generateSixDigitNumericCode();
+      const [exists] = await db.execute(
+        'SELECT id FROM tv_pairing_codes WHERE code = ?',
+        [candidate]
+      );
+      if (exists.length === 0) {
+        code = candidate;
+        break;
+      }
+    }
+
+    if (!code) {
+      return res.status(500).json({ success: false, message: 'Failed to generate unique 6-digit pairing code' });
+    }
+
+    await db.execute(
+      `INSERT INTO tv_pairing_codes (code, source, status, expires_at)
+       VALUES (?, 'tv', 'pending', DATE_ADD(NOW(), INTERVAL 15 MINUTE))`,
+      [code]
+    );
+
+    const [rows] = await db.execute('SELECT * FROM tv_pairing_codes WHERE code = ?', [code]);
+    res.status(201).json({
+      success: true,
+      message: 'TV pairing session initialized',
+      data: rows[0]
+    });
+  } catch (error) {
+    console.error('TV player init error:', error);
+    res.status(500).json({ success: false, message: 'Failed to initialize TV pairing code' });
+  }
+});
+
+// GET /api/tv/player/pair-status/:code - TV Player polls pairing status (Public)
+router.get('/player/pair-status/:code', async (req, res) => {
+  const code = String(req.params.code || '').trim().toUpperCase();
+  if (!code) {
+    return res.status(400).json({ success: false, message: 'Pairing code is required' });
+  }
+
+  try {
+    const [rows] = await db.execute('SELECT * FROM tv_pairing_codes WHERE code = ?', [code]);
+    if (rows.length === 0) {
+      return res.status(404).json({ success: false, message: 'Pairing code not found' });
+    }
+
+    const record = rows[0];
+    if (record.status === 'paired' && record.display_id) {
+      const [dispRows] = await db.execute('SELECT * FROM displays WHERE display_id = ?', [record.display_id]);
+      return res.json({
+        success: true,
+        data: {
+          ...record,
+          paired: true,
+          display: dispRows[0] || null
+        }
+      });
+    }
+
+    if (record.status === 'pending' && new Date(record.expires_at) <= new Date()) {
+      await db.execute("UPDATE tv_pairing_codes SET status = 'expired' WHERE id = ?", [record.id]);
+      return res.json({
+        success: true,
+        data: { ...record, status: 'expired', paired: false, display: null }
+      });
+    }
+
+    return res.json({
+      success: true,
+      data: { ...record, paired: false, display: null }
+    });
+  } catch (error) {
+    console.error('TV player pair status error:', error);
+    res.status(500).json({ success: false, message: 'Failed to check TV pairing status' });
+  }
+});
+
+// POST /api/tv/pair/claim - Admin enters the 6-digit code displayed on TV to register it (Admin)
+router.post('/pair/claim', authenticateToken, async (req, res) => {
+  const rawCode = req.body?.code || '';
+  const code = String(rawCode).trim().toUpperCase();
+  const customName = req.body?.tvName ? String(req.body.tvName).trim() : '';
+  const customLocation = req.body?.location ? String(req.body.location).trim() : '';
+
+  if (!code || code.length < 4) {
+    return res.status(400).json({ success: false, message: 'Please enter the 6-digit pairing code shown on the TV' });
+  }
+
+  const connection = await db.getConnection();
+  try {
+    await connection.beginTransaction();
+    const outcome = await claimPairingRecord(connection, code, customName, customLocation, req.app.get('io'));
+    if (outcome.status >= 400) {
+      if (outcome.status === 400) await connection.commit();
+      else await connection.rollback();
+      return res.status(outcome.status).json(outcome.body);
+    }
+    await connection.commit();
+    return res.status(outcome.status).json(outcome.body);
+  } catch (error) {
+    await connection.rollback();
+    console.error('Admin claim pairing error:', error);
+    res.status(500).json({ success: false, message: 'Failed to pair TV: ' + error.message });
+  } finally {
+    connection.release();
+  }
+});
+
 // POST /api/tv/pair/confirm - TV Receiver submits pairing code to register itself (Public)
 router.post('/pair/confirm', async (req, res) => {
   const rawCode = req.body?.code || '';
@@ -143,78 +333,14 @@ router.post('/pair/confirm', async (req, res) => {
   const connection = await db.getConnection();
   try {
     await connection.beginTransaction();
-
-    const [rows] = await connection.execute(
-      'SELECT * FROM tv_pairing_codes WHERE code = ? FOR UPDATE',
-      [code]
-    );
-
-    if (rows.length === 0) {
-      await connection.rollback();
-      return res.status(404).json({ success: false, message: 'Invalid pairing code. Please check and try again.' });
+    const outcome = await claimPairingRecord(connection, code, customName, customLocation, req.app.get('io'));
+    if (outcome.status >= 400) {
+      if (outcome.status === 400) await connection.commit();
+      else await connection.rollback();
+      return res.status(outcome.status).json(outcome.body);
     }
-
-    const pairing = rows[0];
-
-    if (pairing.status === 'paired' && pairing.display_id) {
-      // Allow the same TV to retrieve its paired device if already paired recently
-      const [existingDisp] = await connection.execute(
-        'SELECT * FROM displays WHERE display_id = ?',
-        [pairing.display_id]
-      );
-      await connection.commit();
-      if (existingDisp.length > 0) {
-        return res.json({
-          success: true,
-          message: 'TV already paired',
-          data: existingDisp[0]
-        });
-      }
-      return res.status(400).json({ success: false, message: 'This pairing code has already been used.' });
-    }
-
-    if (pairing.status !== 'pending' || new Date(pairing.expires_at) <= new Date()) {
-      await connection.execute("UPDATE tv_pairing_codes SET status = 'expired' WHERE id = ?", [pairing.id]);
-      await connection.commit();
-      return res.status(400).json({ success: false, message: 'Pairing code has expired. Generate a new code in Admin Dashboard.' });
-    }
-
-    const displayId = await generateUniqueDisplayId(connection, code);
-    const finalName = customName || pairing.tv_name || `Smart TV ${displayId}`;
-    const finalLocation = customLocation || pairing.location || 'Campus Display';
-
-    await connection.execute(
-      `INSERT INTO displays (display_id, name, location, description, status, is_active, connected_at, last_active)
-       VALUES (?, ?, ?, ?, 'online', TRUE, NOW(), NOW())`,
-      [displayId, finalName, finalLocation, `Connected via TV Pairing (${code})`]
-    );
-
-    await connection.execute(
-      `UPDATE tv_pairing_codes SET status = 'paired', display_id = ?, paired_at = NOW() WHERE id = ?`,
-      [displayId, pairing.id]
-    );
-
-    const [createdRows] = await connection.execute(
-      'SELECT * FROM displays WHERE display_id = ?',
-      [displayId]
-    );
     await connection.commit();
-
-    const newDisplay = createdRows[0];
-
-    // Emit real-time events to Admin Dashboard
-    const io = req.app.get('io');
-    if (io) {
-      io.to('admin-room').emit('tv-paired', { code, display: newDisplay });
-      io.to('admin-room').emit('display-status-change', { displayId: newDisplay.display_id, status: 'online' });
-      io.to('admin-room').emit('stats-update-needed');
-    }
-
-    res.status(201).json({
-      success: true,
-      message: 'TV paired and registered successfully',
-      data: newDisplay
-    });
+    return res.status(outcome.status).json(outcome.body);
   } catch (error) {
     await connection.rollback();
     console.error('Confirm pairing error:', error);
